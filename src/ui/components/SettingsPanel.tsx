@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ClaudeClient } from '../../core/llm/client';
 import { MemoryStore } from '../../core/util/cache';
 import { errorMessage } from '../../core/util/errors';
-import type { AppSettings } from '../lib/settings';
+import { BUILT_IN_KEY, type AppSettings } from '../lib/settings';
 import { Alert } from './common';
 
 export function SettingsPanel(props: {
@@ -55,30 +55,39 @@ export function SettingsPanel(props: {
     <div className="modal" role="dialog" aria-modal="true" aria-label="Настройки">
       <div className="modal__box">
         <h2>Настройки</h2>
-        <label className="field">
-          <span>API-ключ Anthropic (Claude)</span>
-          <input
-            type="password"
-            autoComplete="off"
-            placeholder="sk-ant-..."
-            value={s.apiKey}
-            onChange={(e) => setS({ ...s, apiKey: e.target.value.trim() })}
-          />
-          <small className="muted">
-            Ключ хранится только в этом браузере и отправляется напрямую в API Anthropic. Получить:{' '}
-            <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">
-              console.anthropic.com
-            </a>
-          </small>
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={s.rememberKey}
-            onChange={(e) => setS({ ...s, rememberKey: e.target.checked })}
-          />
-          Запомнить ключ на этом компьютере (иначе — до закрытия вкладки)
-        </label>
+        {BUILT_IN_KEY ? (
+          <Alert tone="info">
+            API-ключ Anthropic встроен в сервис администратором — вводить его не нужно. Нажмите «Проверить ключ», чтобы
+            убедиться, что он работает.
+          </Alert>
+        ) : (
+          <>
+            <label className="field">
+              <span>API-ключ Anthropic (Claude)</span>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="sk-ant-..."
+                value={s.apiKey}
+                onChange={(e) => setS({ ...s, apiKey: e.target.value.trim() })}
+              />
+              <small className="muted">
+                Ключ хранится только в этом браузере и отправляется напрямую в API Anthropic. Получить:{' '}
+                <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">
+                  console.anthropic.com
+                </a>
+              </small>
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={s.rememberKey}
+                onChange={(e) => setS({ ...s, rememberKey: e.target.checked })}
+              />
+              Запомнить ключ на этом компьютере (иначе — до закрытия вкладки)
+            </label>
+          </>
+        )}
 
         <details>
           <summary>Модели и производительность</summary>

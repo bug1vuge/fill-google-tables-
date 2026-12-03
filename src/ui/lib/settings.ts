@@ -9,6 +9,14 @@ export interface AppSettings {
   googleClientId: string;
 }
 
+/**
+ * Key injected at build time from the ANTHROPIC_API_KEY repository secret
+ * (demo deployments). It ends up in the public JS bundle, so use a key with a
+ * small prepaid balance and revoke it after the demo. When set, the key field
+ * is hidden and the key is never written to browser storage.
+ */
+export const BUILT_IN_KEY = String(import.meta.env.VITE_ANTHROPIC_API_KEY ?? '').trim();
+
 const KEY = 'fgt.settings.v2';
 /** v1 stored Sonnet as the default matching model; its model choice is not carried over. */
 const LEGACY_KEYS = ['fgt.settings.v1'];
@@ -44,7 +52,7 @@ export function loadSettings(): AppSettings {
     }, null);
     stored = legacy ? { ...legacy, models: undefined } : {};
   }
-  const apiKey = safe(() => localStorage.getItem(SECRET) ?? sessionStorage.getItem(SECRET) ?? '', '');
+  const apiKey = BUILT_IN_KEY || safe(() => localStorage.getItem(SECRET) ?? sessionStorage.getItem(SECRET) ?? '', '');
   return {
     ...base,
     ...stored,
@@ -59,6 +67,7 @@ export function saveSettings(s: AppSettings): void {
   safe(() => {
     const { apiKey, ...rest } = s;
     localStorage.setItem(KEY, JSON.stringify(rest));
+    if (BUILT_IN_KEY) return;
     if (s.rememberKey) {
       localStorage.setItem(SECRET, apiKey);
       sessionStorage.removeItem(SECRET);
