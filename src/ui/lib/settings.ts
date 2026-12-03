@@ -9,7 +9,9 @@ export interface AppSettings {
   googleClientId: string;
 }
 
-const KEY = 'fgt.settings.v1';
+const KEY = 'fgt.settings.v2';
+/** v1 stored Sonnet as the default matching model; its model choice is not carried over. */
+const LEGACY_KEYS = ['fgt.settings.v1'];
 const SECRET = 'fgt.apiKey.v1';
 
 export const defaultSettings = (): AppSettings => ({
@@ -31,7 +33,17 @@ function safe<T>(fn: () => T, fallback: T): T {
 
 export function loadSettings(): AppSettings {
   const base = defaultSettings();
-  const stored = safe(() => JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<AppSettings>, {});
+  let stored = safe(() => JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<AppSettings> | null, null);
+  if (!stored) {
+    const legacy = safe(() => {
+      for (const k of LEGACY_KEYS) {
+        const v = localStorage.getItem(k);
+        if (v) return JSON.parse(v) as Partial<AppSettings>;
+      }
+      return null;
+    }, null);
+    stored = legacy ? { ...legacy, models: undefined } : {};
+  }
   const apiKey = safe(() => localStorage.getItem(SECRET) ?? sessionStorage.getItem(SECRET) ?? '', '');
   return {
     ...base,

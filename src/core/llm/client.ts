@@ -22,10 +22,14 @@ export interface LlmSettings {
   webFetchTool?: string;
 }
 
+/**
+ * Haiku everywhere keeps a full run at roughly $1. Matching quality on subtle
+ * service variants is higher with Sonnet — switch the `match` model in settings.
+ */
 export const DEFAULT_MODELS = {
   extract: 'claude-haiku-5-5',
-  match: 'claude-sonnet-5-5',
-  plan: 'claude-sonnet-5-5',
+  match: 'claude-haiku-5-5',
+  plan: 'claude-haiku-5-5',
 } as const;
 
 export interface UsageStats {
