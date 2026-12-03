@@ -66,6 +66,8 @@ export interface TargetRow {
   name: string;
   /** Existing values of the columns to fill, keyed by column index (0-based). */
   existing: Record<number, CellValue>;
+  /** The organisation's own price for this row (sanity check and LLM hint). */
+  referencePrice?: number | null;
 }
 
 export interface TargetColumn {
@@ -81,6 +83,8 @@ export interface TargetPlan {
   codeColumn: number | null; // 0-based
   nameColumn: number;
   fillColumns: TargetColumn[];
+  /** Column with the organisation's own price, if any (0-based). */
+  priceColumn?: number | null;
   /** sourceId[] per fill column index. */
   mapping: Record<number, string[]>;
 }
@@ -95,6 +99,8 @@ export interface MatchResult {
   method: 'auto-code' | 'llm-code' | 'llm-name' | 'none' | 'needs-ai' | 'error';
   reason: string;
   candidatesConsidered: number;
+  /** Why a person should look at this cell (set by automatic checks). */
+  review?: string;
 }
 
 export type RunEvent =

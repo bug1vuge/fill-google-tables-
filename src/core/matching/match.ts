@@ -1,5 +1,12 @@
 import type { ClaudeClient } from '../llm/client';
-import { MATCHING_SYSTEM, PROMPT_VERSION, matchingSchema } from '../llm/prompts';
+import {
+  MATCHING_SYSTEM,
+  MATCH_PROMPT_VERSION,
+  VERIFICATION_SYSTEM,
+  matchingSchema,
+  verificationSchema,
+} from '../llm/prompts';
+import { checkAttributes, checkPriceRatio, visitType } from './attributes';
 import type { Confidence, MatchResult, SourceRecord, TargetPlan, TargetRow } from '../types';
 import { chunk, mapSettled } from '../util/async';
 import { FatalError, errorMessage } from '../util/errors';
@@ -106,6 +113,27 @@ export function planMatches(
         }
       }
 
+      // A primary appointment is never priced as a repeat one (and vice versa).
+      const vt = visitType(row.name);
+      if (vt) {
+        const kept = candidates.filter((c) => {
+          const vc = visitType(c.name);
+          return !vc || vc === vt;
+        });
+        if (kept.length === 0) {
+          decided.push({
+            ...base,
+            record: null,
+            confidence: null,
+            method: 'none',
+            reason: 'У больницы нет такого вида приёма (первичный/повторный)',
+            candidatesConsidered: candidates.length,
+          });
+          continue;
+        }
+        candidates = kept;
+      }
+
       const exactSet = new Set(row.codes.map((c) => c.full));
       const isExact = (r: SourceRecord) => r.codes.some((c) => exactSet.has(c.full));
       candidates = candidates
@@ -126,15 +154,20 @@ export function planMatches(
         if (unique && (exact.length === 1 || samePrice)) {
           const sim = similarity(row.name, exact[0].name);
           if (sim >= (onlyExact ? AUTO_ACCEPT_SIMILARITY : AUTO_ACCEPT_WITH_VARIANTS)) {
-            decided.push({
+            const auto: MatchResult = {
               ...base,
               record: exact[0],
               confidence: 'high',
               method: 'auto-code',
               reason: `Совпадает код, сходство названий ${Math.round(sim * 100)}%`,
               candidatesConsidered: candidates.length,
-            });
-            continue;
+            };
+            const checked = applyChecks(auto, row);
+            // Automatic decisions that fail a check go to the LLM instead of being trusted.
+            if (checked.confidence === 'high') {
+              decided.push(checked);
+              continue;
+            }
           }
         }
       }
@@ -151,7 +184,27 @@ function formatRecord(id: string, r: SourceRecord): string {
   return parts.join(' ');
 }
 
-/** LLM stage: resolves pending matches in batches. */
+const fmtPrice = (n: number | null | undefined) => (n ? `${n} руб.` : 'нет');
+
+/**
+ * Deterministic post-checks applied to every decision (automatic or LLM):
+ * a different visit type rejects the match, a different specialist category
+ * or a price that differs several times from ours turns it into a
+ * suggestion (low confidence) that is not written by default.
+ */
+export function applyChecks(result: MatchResult, row: TargetRow): MatchResult {
+  if (!result.record || !result.confidence) return result;
+  const attr = checkAttributes(row.name, result.record.name);
+  if (!attr.ok && attr.severity === 'reject')
+    return { ...result, record: null, confidence: null, method: 'none', reason: attr.reason!, review: undefined };
+  const price = checkPriceRatio(row.referencePrice, result.record.price ?? 0);
+  const problem = !attr.ok ? attr : !price.ok ? price : null;
+  if (problem)
+    return { ...result, confidence: 'low', review: problem.reason, reason: `${problem.reason}. ИИ: ${result.reason}` };
+  return result;
+}
+
+/** LLM stage: resolves pending matches in batches, then double-checks uncertain ones. */
 export async function resolveWithLlm(
   pending: PendingMatch[],
   columnLabels: Record<number, string>,
@@ -184,7 +237,9 @@ export async function resolveWithLlm(
     for (const p of batch) {
       const tid = `T${p.row.rowNumber}`;
       const cands = new Map<string, SourceRecord>();
-      lines.push(`### ${tid}: ${p.row.rawCode ?? 'без кода'} | ${p.row.name}`);
+      lines.push(
+        `### ${tid}: ${p.row.rawCode ?? 'без кода'} | ${p.row.name} | наша цена: ${fmtPrice(p.row.referencePrice)}`,
+      );
       lines.push(p.via === 'name' ? 'Кандидаты (подобраны по названию, коды не совпали):' : 'Кандидаты:');
       p.candidates.forEach((rec, i) => {
         const cid = `${tid}-${i + 1}`;
@@ -213,7 +268,7 @@ export async function resolveWithLlm(
       toolDescription: 'Сохранить результат сопоставления для каждой целевой позиции',
       schema: matchingSchema,
       maxTokens: 8000,
-      cacheScope: `match:${PROMPT_VERSION}`,
+      cacheScope: `match:${MATCH_PROMPT_VERSION}`,
       signal: opts.signal,
     });
 
@@ -225,19 +280,27 @@ export async function resolveWithLlm(
       const rec = m.candidate_id ? entry.cands.get(m.candidate_id) : undefined;
       if (m.candidate_id && !rec) continue; // invalid id → treat as unanswered
       answered.add(m.target_id);
-      results.push({
-        rowNumber: entry.p.row.rowNumber,
-        columnIndex: entry.p.columnIndex,
-        record: rec ?? null,
-        confidence: rec ? (m.confidence as Confidence) : null,
-        method: rec ? (entry.p.via === 'code' ? 'llm-code' : 'llm-name') : 'none',
-        reason: m.reason,
-        candidatesConsidered: entry.p.candidates.length,
-      });
+      results.push(
+        applyChecks(
+          {
+            rowNumber: entry.p.row.rowNumber,
+            columnIndex: entry.p.columnIndex,
+            record: rec ?? null,
+            confidence: rec ? (m.confidence as Confidence) : null,
+            method: rec ? (entry.p.via === 'code' ? 'llm-code' : 'llm-name') : 'none',
+            reason: m.reason,
+            candidatesConsidered: entry.p.candidates.length,
+          },
+          entry.p.row,
+        ),
+      );
     }
     const missing = batch.filter((p) => !answered.has(`T${p.row.rowNumber}`));
-    if (missing.length && attempt < 1) results.push(...(await resolveBatch(missing, attempt + 1)));
-    else
+    if (missing.length && attempt < 2) {
+      // Retry unanswered rows in smaller groups – long batches are where models skip items.
+      const parts = attempt === 0 ? [missing] : chunk(missing, 3);
+      for (const part of parts) results.push(...(await resolveBatch(part, attempt + 1)));
+    } else
       for (const p of missing)
         results.push({
           rowNumber: p.row.rowNumber,
@@ -281,5 +344,90 @@ export async function resolveWithLlm(
         });
     }
   });
-  return results;
+
+  const rows = new Map(pending.map((p) => [`${p.row.rowNumber}:${p.columnIndex}`, p.row]));
+  return verifyUncertain(results, rows, columnLabels, opts);
+}
+
+/**
+ * Second opinion: every medium-confidence match is re-checked by the model
+ * with a strict yes/no question. Disagreement turns the cell into a suggestion
+ * for a person (or drops it when the services are different).
+ */
+export async function verifyUncertain(
+  results: MatchResult[],
+  rows: Map<string, TargetRow>,
+  columnLabels: Record<number, string>,
+  opts: MatchOptions,
+): Promise<MatchResult[]> {
+  const client = opts.client;
+  const toCheck = results.filter((r) => r.record && r.confidence === 'medium');
+  if (!client || toCheck.length === 0) return results;
+  opts.log?.('info', `Перепроверка ${toCheck.length} совпадений со средней уверенностью…`);
+  opts.onProgress?.(0, toCheck.length);
+
+  const verdicts = new Map<MatchResult, { verdict: 'same' | 'similar' | 'different'; reason: string }>();
+  let done = 0;
+  const batches = chunk(toCheck, 20);
+  const settled = await mapSettled(
+    batches,
+    64,
+    async (batch) => {
+      const pairs = batch.map((r, i) => {
+        const row = rows.get(`${r.rowNumber}:${r.columnIndex}`)!;
+        return {
+          id: `P${i + 1}`,
+          r,
+          text: `[P${i + 1}] НАША: ${row.name} (наша цена: ${fmtPrice(row.referencePrice)})\n      ИХ (${columnLabels[r.columnIndex] ?? ''}): ${r.record!.rawCode ?? ''} ${r.record!.name} (${r.record!.price} руб.${r.record!.priceLabel ? `, ${r.record!.priceLabel}` : ''})`,
+        };
+      });
+      const out = await client.callTool({
+        model: client.settings.models.match,
+        system: VERIFICATION_SYSTEM,
+        content: `Проверь пары:\n\n${pairs.map((p) => p.text).join('\n\n')}`,
+        toolName: 'submit_verdicts',
+        toolDescription: 'Сохранить вердикт по каждой паре',
+        schema: verificationSchema,
+        maxTokens: 4000,
+        cacheScope: `verify:${MATCH_PROMPT_VERSION}`,
+        signal: opts.signal,
+      });
+      for (const v of out.verdicts) {
+        const pair = pairs.find((p) => p.id === v.pair_id);
+        if (pair) verdicts.set(pair.r, { verdict: v.verdict, reason: v.reason });
+      }
+      done += batch.length;
+      opts.onProgress?.(done, toCheck.length);
+    },
+    opts.signal,
+  );
+  for (const s of settled)
+    if (!s.ok) {
+      if (s.error instanceof FatalError) throw s.error;
+      opts.log?.('warn', `Перепроверка части совпадений не удалась: ${errorMessage(s.error)}`);
+    }
+
+  return results.map((r) => {
+    const v = verdicts.get(r);
+    if (!v)
+      return r.record && r.confidence === 'medium'
+        ? { ...r, review: 'Средняя уверенность, перепроверка не выполнена' }
+        : r;
+    if (v.verdict === 'same') return { ...r, reason: `${r.reason} Перепроверка: та же услуга.` };
+    if (v.verdict === 'similar')
+      return {
+        ...r,
+        confidence: 'low',
+        review: `Перепроверка: похожая, но не та же услуга — ${v.reason}`,
+        reason: `${r.reason} Перепроверка: ${v.reason}`,
+      };
+    return {
+      ...r,
+      record: null,
+      confidence: null,
+      method: 'none',
+      review: undefined,
+      reason: `Перепроверка отклонила: ${v.reason}`,
+    };
+  });
 }
