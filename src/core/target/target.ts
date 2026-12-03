@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { codeLikeness, parseCodes } from '../matching/codes';
-import { priceLikeness } from '../matching/price';
+import { parsePrice, priceLikeness } from '../matching/price';
 import { loadWorkbook, worksheetToGrid } from '../sources/parsers';
 import type { CellValue, Confidence, Grid, MatchResult, TargetColumn, TargetPlan, TargetRow } from '../types';
 import { SourceLoadError } from '../util/errors';
@@ -56,10 +56,16 @@ export function detectTargetPlan(grid: Grid, sheetName: string): TargetPlan | nu
   const nameStat = stats.filter((s) => s.c !== codeStat?.c && s.fill > 0.3).sort((a, b) => b.avgLen - a.avgLen)[0];
   if (!nameStat) return null;
 
-  // Columns to fill: have a header, sit after the name column and are mostly empty
+  // The organisation's own price: a mostly filled, price-like column, preferably with a price header.
+  const isPriceHeader = (h: string) => /цен|стоим|руб|тариф/i.test(h);
+  const priceStat = stats
+    .filter((s) => s.c !== nameStat.c && s.c !== codeStat?.c && s.fill > 0.9 && s.price > 0.7)
+    .sort((a, b) => Number(isPriceHeader(b.header)) - Number(isPriceHeader(a.header)) || a.c - b.c)[0];
+
+  // Columns to fill: have a header, sit after the name column and are not complete yet
   // (partially filled columns are allowed — the user may be resuming earlier work).
   const fillColumns: TargetColumn[] = stats
-    .filter((s) => s.c > nameStat.c && s.header && s.fill < 0.5 && s.c !== codeStat?.c)
+    .filter((s) => s.c > nameStat.c && s.header && s.fill < 0.9 && s.c !== codeStat?.c && s.c !== priceStat?.c)
     .map((s) => ({ index: s.c, header: s.header }));
 
   return {
@@ -68,6 +74,7 @@ export function detectTargetPlan(grid: Grid, sheetName: string): TargetPlan | nu
     codeColumn: codeStat?.c ?? null,
     nameColumn: nameStat.c,
     fillColumns,
+    priceColumn: priceStat?.c ?? null,
     mapping: Object.fromEntries(fillColumns.map((c) => [c.index, []])),
   };
 }
@@ -81,7 +88,9 @@ export function buildTargetRows(grid: Grid, plan: TargetPlan): TargetRow[] {
     if (!name && !rawCode) continue;
     const existing: Record<number, CellValue> = {};
     for (const c of plan.fillColumns) existing[c.index] = row[c.index] ?? null;
-    out.push({ rowNumber: i + 1, rawCode, codes: parseCodes(rawCode), name, existing });
+    const referencePrice =
+      plan.priceColumn !== null && plan.priceColumn !== undefined ? parsePrice(row[plan.priceColumn]) : null;
+    out.push({ rowNumber: i + 1, rawCode, codes: parseCodes(rawCode), name, existing, referencePrice });
   }
   return out;
 }
@@ -127,6 +136,7 @@ export function noteFor(r: MatchResult, sourceNames: Record<string, string>): st
     `${rec.rawCode ?? 'без кода'} — ${rec.name}`,
     rec.priceLabel ? `Цена для: ${rec.priceLabel}` : '',
     `Уверенность: ${r.confidence ? CONF_LABEL[r.confidence] : '—'} (${METHOD_LABEL[r.method]})`,
+    r.review ? `⚠ Проверить: ${r.review}` : '',
     r.reason,
   ]
     .filter(Boolean)
@@ -149,6 +159,7 @@ export const REPORT_HEADER = [
   'Раздел источника',
   'Где найдено',
   'Обоснование',
+  'Что проверить',
 ];
 
 export function reportRows(
@@ -179,8 +190,20 @@ export function reportRows(
         r.record?.section ?? '',
         r.record ? `${opts.sourceNames[r.record.sourceId] ?? ''} ${r.record.location ?? ''}`.trim() : '',
         r.reason,
+        r.review ?? '',
       ];
     });
+}
+
+/** Cells a person should look at: suggestions below the threshold and flagged matches. */
+export function reviewRows(
+  results: MatchResult[],
+  rows: TargetRow[],
+  plan: TargetPlan,
+  opts: WriteOptions,
+): CellValue[][] {
+  const flagged = results.filter((r) => r.record && (r.review || r.confidence !== 'high'));
+  return reportRows(flagged, rows, plan, opts);
 }
 
 /** Writes prices into a copy of the original workbook, keeping its formatting. */
@@ -215,7 +238,18 @@ export async function writeXlsx(
   for (const line of reportRows(results, rows, plan, opts)) report.addRow(line);
   report.views = [{ state: 'frozen', ySplit: 1 }];
   report.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: REPORT_HEADER.length } };
-  [8, 16, 50, 16, 14, 10, 12, 14, 18, 50, 30, 24, 50].forEach((w, i) => (report.getColumn(i + 1).width = w));
+  [8, 16, 50, 16, 14, 10, 12, 14, 18, 50, 30, 24, 50, 50].forEach((w, i) => (report.getColumn(i + 1).width = w));
+
+  // Work list for a person: suggestions that were not trusted automatically.
+  const review = reviewRows(results, rows, plan, opts);
+  if (review.length) {
+    const sheet = wb.addWorksheet(uniqueSheetName(wb, 'К проверке'));
+    sheet.addRow(REPORT_HEADER).font = { bold: true };
+    for (const line of review) sheet.addRow(line);
+    sheet.views = [{ state: 'frozen', ySplit: 1 }];
+    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: REPORT_HEADER.length } };
+    [8, 16, 50, 16, 14, 10, 12, 14, 18, 50, 30, 24, 50, 50].forEach((w, i) => (sheet.getColumn(i + 1).width = w));
+  }
 
   const out = await wb.xlsx.writeBuffer();
   return { bytes: new Uint8Array(out as ArrayBuffer), written };

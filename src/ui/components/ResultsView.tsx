@@ -34,7 +34,7 @@ export function ResultsView(props: {
         case 'found':
           return cells.some((c) => c?.record);
         case 'check':
-          return cells.some((c) => c?.record && c.confidence !== 'high');
+          return cells.some((c) => c?.record && (c.confidence !== 'high' || c.review));
         case 'missing':
           return cells.every((c) => !c?.record);
         default:
@@ -146,6 +146,7 @@ export function ResultsView(props: {
                         `${props.sourceNames[r.record.sourceId] ?? ''} ${r.record.location ?? ''}`,
                         `${r.record.rawCode ?? ''} ${r.record.name}`,
                         `Уверенность: ${r.confidence ? CONF_LABEL[r.confidence] : ''}`,
+                        r.review ? `⚠ Проверить: ${r.review}` : '',
                         r.reason,
                         willWrite ? '' : 'Не будет записано (порог уверенности или ячейка уже заполнена)',
                       ]

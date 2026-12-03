@@ -6,6 +6,7 @@ import {
   REPORT_HEADER,
   noteFor,
   reportRows,
+  reviewRows,
   shouldWrite,
   type TargetData,
   type WriteOptions,
@@ -73,5 +74,8 @@ export async function writeTargetGoogle(
   const stamp = new Date().toLocaleString('ru-RU').replace(/[:/\\?*[\]]/g, '.');
   const reportSheet = `Отчёт ИИ ${stamp}`.slice(0, 99);
   await api.addSheetWithValues(id, reportSheet, [REPORT_HEADER, ...reportRows(results, rows, plan, opts)], signal);
+  const review = reviewRows(results, rows, plan, opts);
+  if (review.length)
+    await api.addSheetWithValues(id, `К проверке ${stamp}`.slice(0, 99), [REPORT_HEADER, ...review], signal);
   return { written: toWrite.length, reportSheet };
 }

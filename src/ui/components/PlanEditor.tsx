@@ -79,6 +79,25 @@ export function PlanEditor(props: { grid: Grid; plan: TargetPlan; onChange: (p: 
         </label>
       </div>
 
+      <label className="field">
+        <span>Наша цена (для контроля: расхождение в 4+ раза помечается «к проверке»)</span>
+        <select
+          value={plan.priceColumn ?? ''}
+          onChange={(e) =>
+            props.onChange({ ...plan, priceColumn: e.target.value === '' ? null : Number(e.target.value) })
+          }
+        >
+          <option value="">— нет —</option>
+          {columns
+            .filter((c) => !isFill(c.index))
+            .map((c) => (
+              <option key={c.index} value={c.index}>
+                {c.label}
+              </option>
+            ))}
+        </select>
+      </label>
+
       <div className="field">
         <span>Столбцы, которые нужно заполнить</span>
         <div className="chips">
