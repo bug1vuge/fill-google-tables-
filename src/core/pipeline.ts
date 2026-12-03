@@ -139,6 +139,7 @@ export interface ColumnStats {
   medium: number;
   low: number;
   none: number;
+  needsAi: number;
   errors: number;
 }
 
@@ -152,6 +153,7 @@ export function computeStats(results: MatchResult[], plan: TargetPlan): ColumnSt
       medium: rs.filter((r) => r.record && r.confidence === 'medium').length,
       low: rs.filter((r) => r.record && r.confidence === 'low').length,
       none: rs.filter((r) => !r.record && r.method === 'none').length,
+      needsAi: rs.filter((r) => r.method === 'needs-ai').length,
       errors: rs.filter((r) => r.method === 'error').length,
     };
   });

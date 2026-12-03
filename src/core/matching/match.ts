@@ -164,8 +164,8 @@ export async function resolveWithLlm(
       columnIndex: p.columnIndex,
       record: null,
       confidence: null,
-      method: 'error' as const,
-      reason: 'Требуется ИИ для выбора варианта, но API-ключ не задан',
+      method: 'needs-ai' as const,
+      reason: 'Нужен ИИ: у больницы несколько вариантов услуги или нет точного кода, а API-ключ не задан',
       candidatesConsidered: p.candidates.length,
     }));
   }

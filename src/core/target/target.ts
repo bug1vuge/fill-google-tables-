@@ -105,6 +105,7 @@ const METHOD_LABEL: Record<MatchResult['method'], string> = {
   'llm-code': 'ИИ по коду',
   'llm-name': 'ИИ по названию',
   none: 'не найдено',
+  'needs-ai': 'нужен ИИ',
   error: 'ошибка',
 };
 

@@ -92,7 +92,7 @@ export interface MatchResult {
   columnIndex: number;
   record: SourceRecord | null;
   confidence: Confidence | null;
-  method: 'auto-code' | 'llm-code' | 'llm-name' | 'none' | 'error';
+  method: 'auto-code' | 'llm-code' | 'llm-name' | 'none' | 'needs-ai' | 'error';
   reason: string;
   candidatesConsidered: number;
 }

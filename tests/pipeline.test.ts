@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
-import { planMatches } from '../src/core/matching/match';
+import { planMatches, resolveWithLlm } from '../src/core/matching/match';
 import { parseCodes } from '../src/core/matching/codes';
 import { computeStats, prepareSources, runFill } from '../src/core/pipeline';
 import { buildTargetRows, detectTargetPlan, readTargetXlsx, writeXlsx } from '../src/core/target/target';
@@ -226,6 +226,19 @@ describe('end-to-end pipeline (mocked Claude)', () => {
     expect(decided).toHaveLength(1);
     expect(decided[0]).toMatchObject({ rowNumber: 2, method: 'auto-code', confidence: 'high' });
     expect(pending.map((p) => p.row.rowNumber)).toEqual([3, 4]); // duplicated target code → needs judgement
+  });
+
+  it('marks rows that need the LLM when no API key is configured', async () => {
+    const row = { rowNumber: 3, rawCode: 'B01.023.001', codes: parseCodes('B01.023.001'), name: 'Прием', existing: {} };
+    const [r] = await resolveWithLlm(
+      [{ row, columnIndex: 4, candidates: [], via: 'code' }],
+      {},
+      {
+        nameFallback: true,
+        overwrite: false,
+      },
+    );
+    expect(r).toMatchObject({ method: 'needs-ai', record: null });
   });
 
   it('can be cancelled', async () => {

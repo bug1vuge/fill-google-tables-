@@ -384,6 +384,8 @@ export function App() {
 
   const writeOptions: WriteOptions = { ...out, sourceNames };
   const stats = run.result && run.plan ? computeStats(run.result.results, run.plan) : [];
+  const needsAiCount = stats.reduce((s, c) => s + c.needsAi, 0);
+  const foundCount = stats.reduce((s, c) => s + c.high + c.medium + c.low, 0);
   const [outBusy, setOutBusy] = useState(false);
 
   const downloadXlsx = async () => {
@@ -392,7 +394,15 @@ export function App() {
     try {
       const res = await writeXlsx(target.origin.bytes, run.plan, run.rows, run.result.results, writeOptions);
       downloadBlob(res.bytes as BlobPart, `${target.title.replace(/\.xlsx$/i, '')} (заполнено).xlsx`, XLSX_MIME);
-      setNotice({ tone: 'info', text: `Записано ячеек: ${res.written}. Подробности — на листе «Отчёт ИИ».` });
+      const first = run.result.results
+        .filter((r) => r.record && r.confidence)
+        .reduce<number | null>((m, r) => (m === null || r.rowNumber < m ? r.rowNumber : m), null);
+      setNotice({
+        tone: res.written ? 'info' : 'warn',
+        text: res.written
+          ? `Записано ячеек: ${res.written} (первая — в строке ${first}). Подробности по каждой строке — на листе «Отчёт ИИ».`
+          : 'Ни одна ячейка не записана: проверьте порог уверенности и отчёт.',
+      });
     } catch (e) {
       setNotice({ tone: 'error', text: errorMessage(e) });
     } finally {
@@ -679,8 +689,12 @@ export function App() {
         title="Запуск"
         subtitle="Обработанные фрагменты кэшируются: при сбое повторный запуск продолжит с места остановки"
       >
-        {needsAi && !settings.apiKey && (
-          <Alert tone="warn">Есть PDF или веб-страницы — для них нужен API-ключ Claude.</Alert>
+        {!settings.apiKey && mappedSources.length > 0 && (
+          <Alert tone="warn">
+            API-ключ не задан: будут заполнены только ячейки с однозначным совпадением кода (обычно 10–15%).
+            {needsAi ? ' PDF и веб-страницы без ключа не обрабатываются.' : ''} Приёмы врачей и другие услуги с
+            несколькими вариантами останутся пустыми.
+          </Alert>
         )}
         <div className="row gap wrap">
           <button className="btn btn--primary btn--lg" disabled={running || blockers.length > 0} onClick={start}>
@@ -731,6 +745,18 @@ export function App() {
 
       {run.status === 'done' && run.result && run.plan && run.rows && (
         <Card step={5} title="Результат" subtitle="Проверьте найденные значения и сохраните результат">
+          {needsAiCount > 0 && (
+            <Alert tone="warn">
+              <strong>{needsAiCount.toLocaleString('ru-RU')} ячеек не заполнено, потому что не задан API-ключ.</strong>{' '}
+              Для них у больницы несколько вариантов услуги под одним кодом (обычный врач, зав. отделением, стационар и
+              т.п.) или нет точного кода — выбрать правильный вариант может только ИИ. Сейчас заполнено{' '}
+              {foundCount.toLocaleString('ru-RU')} ячеек с однозначным совпадением. Укажите ключ в{' '}
+              <button className="link" onClick={() => setShowSettings(true)}>
+                настройках
+              </button>{' '}
+              и запустите заново — уже найденное пересчитываться не будет.
+            </Alert>
+          )}
           {run.result.warnings.length > 0 && (
             <Alert tone="warn">
               {run.result.warnings.map((w, i) => (

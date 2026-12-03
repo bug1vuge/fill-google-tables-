@@ -56,6 +56,7 @@ export function ResultsView(props: {
             <th className="num">Средняя</th>
             <th className="num">Низкая</th>
             <th className="num">Не найдено</th>
+            <th className="num">Нужен ИИ</th>
             <th className="num">Ошибки</th>
           </tr>
         </thead>
@@ -67,6 +68,7 @@ export function ResultsView(props: {
               <td className="num conf-medium">{s.medium}</td>
               <td className="num conf-low">{s.low}</td>
               <td className="num">{s.none}</td>
+              <td className="num">{s.needsAi}</td>
               <td className="num">{s.errors}</td>
             </tr>
           ))}
@@ -132,7 +134,7 @@ export function ResultsView(props: {
                   if (!r?.record)
                     return (
                       <td key={c.index} className="num muted" title={r?.reason}>
-                        {r?.method === 'error' ? '⚠' : '—'}
+                        {r?.method === 'error' ? '⚠' : r?.method === 'needs-ai' ? 'ИИ' : '—'}
                       </td>
                     );
                   const willWrite = shouldWrite(r, row.existing[c.index] ?? null, props);

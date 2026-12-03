@@ -146,9 +146,9 @@ async function main() {
     },
   });
 
-  console.log('\nИтог по столбцам (высокая / средняя / низкая / не найдено / ошибки):');
+  console.log('\nИтог по столбцам (высокая / средняя / низкая / не найдено / нужен ИИ / ошибки):');
   for (const s of computeStats(result.results, plan))
-    console.log(`  ${s.header.padEnd(20)} ${s.high} / ${s.medium} / ${s.low} / ${s.none} / ${s.errors}`);
+    console.log(`  ${s.header.padEnd(20)} ${s.high} / ${s.medium} / ${s.low} / ${s.none} / ${s.needsAi} / ${s.errors}`);
   if (client)
     console.log(
       `Запросов к Claude: ${client.usage.requests}, токены ввод/вывод: ${client.usage.inputTokens}/${client.usage.outputTokens}, из кэша: ${client.usage.cachedHits}`,
