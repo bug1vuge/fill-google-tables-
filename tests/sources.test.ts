@@ -236,3 +236,28 @@ describe('robust workbook loading', () => {
     expect(parsed.grids[0].rows[1]).toEqual(['A03.20.001', 'Кольпоскопия', 2000]);
   });
 });
+
+describe('tables mixing nomenclature and internal codes', () => {
+  it('finds the code column by its header', () => {
+    const grid: Grid = {
+      label: 'Для юр. лиц',
+      rows: [
+        ['Код услуги', 'Код услуг по Прейскуранту', 'Наименование услуги', 'Цена, руб.'],
+        ['1.007', '93-02', 'Стерилизация ИМН (1 инструмент) на стерилизаторе', '150,00'],
+        ['1.008', '93-03', 'Стерилизация ИМН упаковочного материала заказчика', '120,00'],
+        ['1.009', '93-04', 'Стерилизация ИМН в контейнере', '130,00'],
+        ['30.01.001', '87-08', 'Повторное оформление (дубликат) сертификата', '220,00'],
+      ],
+    };
+    const res = recordsFromGrid(grid, 's')!;
+    expect(res.layout.codeCol).toBe(0);
+    expect(res.records.at(-1)!.codes[0].full).toBe('A30.01.001');
+  });
+
+  it('does not expect zero-priced lines and does not mistake codes for prices', async () => {
+    const { codesOnPriceLines } = await import('../src/core/sources/extract');
+    expect([...codesOnPriceLines('06.09.005.02E | 24-38 | КТ органов грудной полости | 0,00')]).toEqual([]);
+    expect([...codesOnPriceLines('A06.09.005 | КТ органов грудной полости | 3 500,00')]).toEqual(['A06.09.005']);
+    expect([...codesOnPriceLines('A06.09.005 | КТ органов грудной полости (продолжение')]).toEqual([]);
+  });
+});

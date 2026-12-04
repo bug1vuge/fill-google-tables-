@@ -2,7 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type { ClaudeClient } from '../llm/client';
 import { EXTRACTION_SYSTEM, PROMPT_VERSION, extractionSchema, type ExtractionOutput } from '../llm/prompts';
 import { latinize, parseCodes } from '../matching/codes';
-import { isPlausiblePrice } from '../matching/price';
+import { isPlausiblePrice, parsePrice } from '../matching/price';
 import { normalizeText } from '../matching/text';
 import type { ImageChunk, ParsedSource, SourceRecord, TextChunk } from '../types';
 import { mapSettled } from '../util/async';
@@ -18,6 +18,8 @@ export interface ExtractionReport {
   rejected: number;
   chunksTotal: number;
   chunksFailed: number;
+  /** Lines with a nomenclature code and a price in the document vs. extracted. */
+  completeness: { expected: number; found: number; missing: string[] };
 }
 
 export interface ExtractOptions {
@@ -130,7 +132,29 @@ export async function extractRecords(
   }
 
   const deduped = dedupe(records);
+
+  // Completeness: every code printed next to a price must be in the result.
+  const expected = new Set<string>();
+  for (const g of STRUCTURED_KINDS.has(parsed.kind) ? parsed.grids : [])
+    for (const row of g.rows) {
+      const hasPrice = row.some((c) => {
+        const v = parsePrice(c);
+        return v !== null && v >= 10;
+      });
+      if (!hasPrice) continue;
+      for (const c of row)
+        if (typeof c === 'string' && c.length < 60) for (const code of parseCodes(c)) expected.add(code.full);
+    }
+  for (const c of textChunks) for (const code of codesOnPriceLines(c.text)) expected.add(code);
+  const found = new Set(deduped.flatMap((r) => r.codes.map((c) => c.full)));
+  const missing = [...expected].filter((c) => !found.has(c));
+  if (expected.size > 0 && missing.length > 0)
+    warnings.push(
+      `Не извлечено ${missing.length} из ${expected.size} строк с кодом и ценой: ${missing.slice(0, 8).join(', ')}${missing.length > 8 ? '…' : ''}`,
+    );
+
   return {
+    completeness: { expected: expected.size, found: expected.size - missing.length, missing },
     records: deduped,
     method: usedTable && llmWork.length ? 'mixed' : usedTable ? 'table' : 'llm',
     warnings,
@@ -149,7 +173,12 @@ const PRICE_IN_LINE = /\d[\d\s\u00A0]*[.,]\d{2}(?!\d)|\|\s*\d{3,}(?:\s|$)/;
 export function codesOnPriceLines(text: string): Set<string> {
   const out = new Set<string>();
   for (const line of text.split('\n')) {
-    if (!PRICE_IN_LINE.test(line)) continue;
+    // Codes themselves contain ".09"-like fragments, and zero prices ("0,00") mean
+    // "no price": remove both before looking for a price.
+    const rest = line
+      .replace(/[A-ZА-Я]?\s?\.?\d{1,2}(?:\.\d{1,3}){2,}[A-Za-zА-Яа-я]*/g, ' ')
+      .replace(/(^|[^\d\s])\s*0[.,]00(?!\d)/g, '$1');
+    if (!PRICE_IN_LINE.test(rest)) continue;
     for (const c of parseCodes(line)) out.add(c.full);
   }
   return out;

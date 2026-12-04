@@ -99,7 +99,10 @@ export async function runFill(params: {
       records[s.input.id] = report.records;
       log(
         report.records.length ? 'info' : 'warn',
-        `«${s.input.name}»: найдено ${report.records.length} позиций (${report.method === 'table' ? 'таблица' : report.method === 'llm' ? 'ИИ' : 'таблица + ИИ'})`,
+        `«${s.input.name}»: найдено ${report.records.length} позиций (${report.method === 'table' ? 'таблица' : report.method === 'llm' ? 'ИИ' : 'таблица + ИИ'})` +
+          (report.completeness.expected
+            ? `; полнота: ${report.completeness.found} из ${report.completeness.expected} строк с кодом и ценой (${Math.floor((report.completeness.found / report.completeness.expected) * 1000) / 10}%)`
+            : ''),
       );
       for (const w of report.warnings) log('warn', `«${s.input.name}»: ${w}`);
       if (report.chunksFailed) warnings.push(`«${s.input.name}»: ${report.chunksFailed} фрагм. не обработано`);
