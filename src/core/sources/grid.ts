@@ -75,9 +75,14 @@ export function detectLayout(grid: Grid): GridLayout | null {
     .map((s) => ({ index: s.c, label: s.header }));
   if (priceCols.length === 0) return null;
 
-  const codeStat = stats
-    .filter((s) => s.c !== nameStat.c && !priceCols.some((p) => p.index === s.c) && s.code >= 0.3)
-    .sort((a, b) => b.code - a.code)[0];
+  const notTaken = (s: (typeof stats)[number]) => s.c !== nameStat.c && !priceCols.some((p) => p.index === s.c);
+  // By content; or, for tables that mix nomenclature codes with internal numbers
+  // ("1.007", "30.01.001"), by a "Код" header that is not the internal price-list code.
+  const codeStat =
+    stats.filter((s) => notTaken(s) && s.code >= 0.3).sort((a, b) => b.code - a.code)[0] ??
+    stats
+      .filter((s) => notTaken(s) && s.code > 0.05 && /код/i.test(s.header) && !/прейскурант/i.test(s.header))
+      .sort((a, b) => b.code - a.code)[0];
 
   return { headerRow, codeCol: codeStat?.c ?? null, nameCol: nameStat.c, priceCols };
 }
