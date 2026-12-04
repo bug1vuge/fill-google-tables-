@@ -105,3 +105,11 @@ describe('google helpers', () => {
     expect([0, 25, 26, 701].map(columnLetter)).toEqual(['A', 'Z', 'AA', 'ZZ']);
   });
 });
+
+describe('stemming', () => {
+  it('aligns inflected forms but keeps different words apart', () => {
+    expect(similarity('Электроэнцефалография', 'Электросон')).toBe(0);
+    expect(similarity('Ректосигмоидоскопия', 'Ректоскопия')).toBe(0);
+    expect(similarity('Прием врача-невролога первичный', 'Осмотр врачом-неврологом первичный')).toBeGreaterThan(0.6);
+  });
+});

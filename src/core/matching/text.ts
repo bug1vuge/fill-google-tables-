@@ -38,11 +38,23 @@ export function normalizeText(s: string): string {
 }
 
 /** Crude stemming: Russian words are truncated to 6 chars, which is enough for ranking. */
+// Longest endings first; a light stemmer is enough to align inflected forms
+// ("врача"/"врачом", "невролога"/"неврологом") without merging different words
+// ("электроэнцефалография" vs "электросон"), which plain truncation did.
+const ENDINGS =
+  /(иями|ями|ами|иях|ого|его|ому|ему|ыми|ими|ией|ия|ие|ий|ий|ая|яя|ое|ее|ые|ие|ый|ой|ом|ем|ах|ях|ов|ев|ам|ям|ую|юю|ью|ей|ии|ы|и|а|я|о|е|у|ю|ь)$/;
+
+export function stem(t: string): string {
+  if (/^\d+$/.test(t) || t.length <= 4) return t;
+  const cut = t.replace(ENDINGS, '');
+  return cut.length >= 3 ? cut : t;
+}
+
 export function tokens(s: string): string[] {
   return normalizeText(s)
     .split(' ')
     .filter((t) => t && !STOP.has(t))
-    .map((t) => (/^\d+$/.test(t) ? t : t.slice(0, 6)));
+    .map(stem);
 }
 
 /** Sørensen–Dice coefficient on token multisets (0..1). */
