@@ -24,6 +24,17 @@ import { SafeStore, type KeyValueStore } from '../src/core/util/cache';
 import { sha256 } from '../src/core/util/hash';
 import { errorMessage } from '../src/core/util/errors';
 import { KnowledgeBase, learnFromReviewedWorkbook } from '../src/core/knowledge';
+import {
+  OUTCOME_LABEL,
+  accuracy,
+  evaluateWorkbook,
+  goldToKnowledge,
+  importReviewedComparison,
+  splitGold,
+  type GoldFile,
+  type Outcome,
+} from '../src/core/evaluation';
+import ExcelJS from 'exceljs';
 
 class FileStore implements KeyValueStore {
   constructor(private dir: string) {}
@@ -56,6 +67,12 @@ const { values } = parseArgs({
     'model-match': { type: 'string', default: DEFAULT_MODELS.match },
     'cache-dir': { type: 'string', default: '.cache' },
     knowledge: { type: 'string' },
+    'import-reference': { type: 'string' },
+    'gold-out': { type: 'string' },
+    'train-share': { type: 'string', default: '0.5' },
+    evaluate: { type: 'string' },
+    gold: { type: 'string' },
+    'eval-out': { type: 'string' },
     learn: { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
   },
@@ -90,7 +107,84 @@ async function learn() {
   console.log(`База знаний: ${kb.size} решений → ${values.knowledge}`);
 }
 
+/**
+ * `--import-reference review.xlsx --gold-out gold.json --knowledge kb.json [--train-share 0.5]`
+ * Splits a person's verdicts: one part teaches the service, the other stays for honest evaluation.
+ */
+async function importReference() {
+  const items = await importReviewedComparison(new Uint8Array(await readFile(values['import-reference']!)));
+  const share = Math.min(1, Math.max(0, Number(values['train-share'])));
+  const { train, test } = splitGold(items, share);
+  console.log(`Вердиктов: ${items.length}; в обучение: ${train.length}; для проверки: ${test.length}`);
+  if (values.knowledge) {
+    const kb = await loadKb();
+    const ch = kb.addAll(goldToKnowledge(train));
+    await writeFile(values.knowledge, JSON.stringify(kb.toFile(), null, 1));
+    console.log(`База знаний: +${ch.added} решений (всего ${kb.size}) → ${values.knowledge}`);
+  }
+  if (values['gold-out']) {
+    const file: GoldFile = { format: 'fill-google-tables/gold', version: 1, items: test };
+    await writeFile(values['gold-out'], JSON.stringify(file, null, 1));
+    console.log(`Эталон для проверки → ${values['gold-out']}`);
+  }
+}
+
+/** `--evaluate result.xlsx --gold gold.json [--eval-out details.xlsx]` */
+async function evaluate() {
+  if (!values.gold) throw new Error('Укажите --gold <эталон.json>');
+  const gold = JSON.parse(await readFile(values.gold, 'utf8')) as GoldFile;
+  const rep = await evaluateWorkbook(new Uint8Array(await readFile(values.evaluate!)), gold.items);
+  const total = rep.lines.length;
+  const pct = (n: number) => `${((n / Math.max(1, total)) * 100).toFixed(1)}%`;
+  console.log(`Ячеек в эталоне: ${gold.items.length}; найдено в таблице: ${total}`);
+  for (const k of Object.keys(OUTCOME_LABEL) as Outcome[])
+    console.log(`  ${OUTCOME_LABEL[k].padEnd(36)} ${String(rep.counts[k]).padStart(5)}  ${pct(rep.counts[k])}`);
+  console.log(`Точность (верно + верно пусто + близкая): ${(accuracy(rep.counts) * 100).toFixed(1)}%`);
+  console.log('По больницам:');
+  for (const [h, c] of Object.entries(rep.byHospital))
+    console.log(
+      `  ${h.padEnd(18)} точность ${(accuracy(c) * 100).toFixed(1)}%  ошибки ${c.wrong}  пропуски ${c.miss}  отложено ${c.held}`,
+    );
+  if (values['eval-out']) {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Оценка');
+    ws.addRow([
+      'Больница',
+      'Код',
+      'Услуга',
+      'Итог',
+      'Записано',
+      'Предложено',
+      'Правильно',
+      'Выбрано сервисом',
+      'Обоснование сервиса',
+      'Комментарий эталона',
+    ]).font = { bold: true };
+    for (const l of rep.lines.filter((x) => !['correct', 'correct-empty'].includes(x.outcome)))
+      ws.addRow([
+        l.item.hospital,
+        l.item.targetCode,
+        l.item.targetName,
+        OUTCOME_LABEL[l.outcome],
+        l.written,
+        l.suggested,
+        l.item.alternatives
+          .filter((a) => a.ok)
+          .map((a) => `${a.name} — ${a.price}`)
+          .join('; ') || (l.item.expect.kind === 'empty' ? 'нет точного аналога' : ''),
+        l.sourceName,
+        l.reason,
+        l.item.note ?? '',
+      ]);
+    [18, 16, 60, 26, 10, 10, 60, 60, 50, 40].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+    await wb.xlsx.writeFile(values['eval-out']);
+    console.log(`Подробности → ${values['eval-out']}`);
+  }
+}
+
 async function main() {
+  if (values['import-reference']) return importReference();
+  if (values.evaluate) return evaluate();
   if ((values.learn as string[]).length) return learn();
   if (values.help || !values.target) usage();
   const apiKey = process.env.ANTHROPIC_API_KEY ?? '';

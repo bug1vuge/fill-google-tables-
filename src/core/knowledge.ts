@@ -20,9 +20,17 @@ import type { SourceRecord, TargetRow } from './types';
  */
 
 export type KnowledgeDecision =
-  | { kind: 'match'; sourceCode: string | null; sourceName: string | null }
+  | { kind: 'match'; sourceCode: string | null; sourceName: string | null; sourcePrice?: number | null }
   | { kind: 'none' }
-  | { kind: 'reject'; sourceCode: string | null; sourceName: string };
+  | { kind: 'reject'; sourceCode: string | null; sourceName: string; sourcePrice?: number | null };
+
+/** Same price-list line: identical normalised name, or a close name with the same price. */
+function sameLine(rec: SourceRecord, name: string | null | undefined, price?: number | null): boolean {
+  if (!name) return false;
+  if (nameKey(rec.name) === nameKey(name)) return true;
+  if (price === null || price === undefined || rec.price !== price) return false;
+  return similarity(rec.name, name) >= 0.6;
+}
 
 export interface KnowledgeEntry {
   hospital: string;
@@ -101,7 +109,7 @@ export class KnowledgeBase {
   /** Candidates the person said are wrong for this row. */
   isRejected(hospital: string, row: Pick<TargetRow, 'rawCode' | 'name'>, rec: SourceRecord): boolean {
     return this.lookup(hospital, row).some(
-      (e) => e.decision.kind === 'reject' && nameKey(e.decision.sourceName) === nameKey(rec.name),
+      (e) => e.decision.kind === 'reject' && sameLine(rec, e.decision.sourceName, e.decision.sourcePrice),
     );
   }
 
@@ -122,6 +130,11 @@ export class KnowledgeBase {
     const byName = d.sourceName ? pool.filter((r) => nameKey(r.name) === nameKey(d.sourceName)) : [];
     const exact = byName.find((r) => !code || r.codes.some((c) => c.full === code)) ?? byName[0];
     if (exact) return exact;
+    // Names written by a person may differ slightly from the price list: use the price as a key.
+    const byNameAndPrice = pool
+      .filter((r) => sameLine(r, d.sourceName, d.sourcePrice))
+      .sort((a, b) => similarity(d.sourceName!, b.name) - similarity(d.sourceName!, a.name));
+    if (byNameAndPrice.length) return byNameAndPrice[0];
     if (code) {
       const byCode = pool.filter((r) => r.codes.some((c) => c.full === code));
       if (byCode.length === 1) return byCode[0];
