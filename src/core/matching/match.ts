@@ -2,6 +2,7 @@ import type { ClaudeClient } from '../llm/client';
 import {
   MATCHING_SYSTEM,
   MATCH_PROMPT_VERSION,
+  SECOND_PASS_NOTE,
   VERIFICATION_SYSTEM,
   matchingSchema,
   verificationSchema,
@@ -11,7 +12,7 @@ import type { KnowledgeBase } from '../knowledge';
 import type { Confidence, MatchResult, SourceRecord, TargetPlan, TargetRow } from '../types';
 import { chunk, mapSettled } from '../util/async';
 import { FatalError, errorMessage } from '../util/errors';
-import { NameIndex, similarity } from './text';
+import { NameIndex, canonicalServiceName, similarity } from './text';
 
 export interface MatchOptions {
   client?: ClaudeClient;
@@ -43,6 +44,8 @@ export interface MatchPlan {
 
 const AUTO_ACCEPT_SIMILARITY = 0.6;
 const AUTO_ACCEPT_WITH_VARIANTS = 0.8;
+/** Minimum name similarity for a candidate to be re-examined in the second pass. */
+const SECOND_PASS_SIMILARITY = 0.5;
 
 function isEmpty(v: unknown) {
   return v === null || v === undefined || String(v).trim() === '';
@@ -176,6 +179,30 @@ export function planMatches(
         .slice(0, maxCandidates)
         .map((x) => x.rec);
 
+      // Auto-accept: same base code and literally the same service name (ignoring payer/VAT notes).
+      if (via === 'code') {
+        const canon = canonicalServiceName(row.name);
+        const same = candidates.filter((c) => canonicalServiceName(c.name) === canon);
+        const prices = new Set(same.map((c) => c.price));
+        if (same.length >= 1 && prices.size === 1) {
+          const checked = applyChecks(
+            {
+              ...base,
+              record: same[0],
+              confidence: 'high',
+              method: 'auto-code',
+              reason: 'Совпадают код и наименование услуги',
+              candidatesConsidered: candidates.length,
+            },
+            row,
+          );
+          if (checked.confidence === 'high') {
+            decided.push(checked);
+            continue;
+          }
+        }
+      }
+
       // Auto-accept: one exact code on both sides, unique in the target, names agree.
       if (via === 'code') {
         const exact = candidates.filter(isExact);
@@ -265,7 +292,7 @@ export async function resolveWithLlm(
   let done = 0;
   opts.onProgress?.(0, pending.length);
 
-  const resolveBatch = async (batch: PendingMatch[], attempt = 0): Promise<MatchResult[]> => {
+  const resolveBatch = async (batch: PendingMatch[], attempt = 0, second = false): Promise<MatchResult[]> => {
     const ids = new Map<string, { p: PendingMatch; cands: Map<string, SourceRecord> }>();
     const lines: string[] = [];
     for (const p of batch) {
@@ -290,6 +317,7 @@ export async function resolveWithLlm(
       `Организация-источник (столбец): ${column}`,
       ...(task ? [`Задача пользователя: ${task}`] : []),
       ...(examples.length ? ['', 'Проверенные решения сотрудника по похожим позициям:', ...examples] : []),
+      ...(second ? ['', SECOND_PASS_NOTE] : []),
       '',
       'Целевые позиции и кандидаты:',
       '',
@@ -297,14 +325,14 @@ export async function resolveWithLlm(
     ].join('\n');
 
     const out = await client.callTool({
-      model: client.settings.models.match,
+      model: second ? client.settings.models.verify || client.settings.models.match : client.settings.models.match,
       system: MATCHING_SYSTEM,
       content,
       toolName: 'submit_matches',
       toolDescription: 'Сохранить результат сопоставления для каждой целевой позиции',
       schema: matchingSchema,
       maxTokens: 8000,
-      cacheScope: `match:${MATCH_PROMPT_VERSION}`,
+      cacheScope: `${second ? 'match2' : 'match'}:${MATCH_PROMPT_VERSION}`,
       signal: opts.signal,
     });
 
@@ -324,7 +352,7 @@ export async function resolveWithLlm(
             record: rec ?? null,
             confidence: rec ? (m.confidence as Confidence) : null,
             method: rec ? (entry.p.via === 'code' ? 'llm-code' : 'llm-name') : 'none',
-            reason: m.reason,
+            reason: second ? `Повторный анализ: ${m.reason}` : m.reason,
             candidatesConsidered: entry.p.candidates.length,
           },
           entry.p.row,
@@ -335,7 +363,7 @@ export async function resolveWithLlm(
     if (missing.length && attempt < 2) {
       // Retry unanswered rows in smaller groups – long batches are where models skip items.
       const parts = attempt === 0 ? [missing] : chunk(missing, 3);
-      for (const part of parts) results.push(...(await resolveBatch(part, attempt + 1)));
+      for (const part of parts) results.push(...(await resolveBatch(part, attempt + 1, second)));
     } else
       for (const p of missing)
         results.push({
@@ -382,7 +410,46 @@ export async function resolveWithLlm(
   });
 
   const rows = new Map(pending.map((p) => [`${p.row.rowNumber}:${p.columnIndex}`, p.row]));
-  return verifyUncertain(results, rows, columnLabels, opts);
+  const verified = await verifyUncertain(results, rows, columnLabels, opts);
+
+  /* ---- Second pass: rows left empty although a plausible equivalent exists ---- */
+  const byCell = new Map(pending.map((p) => [`${p.row.rowNumber}:${p.columnIndex}`, p]));
+  const retry: PendingMatch[] = [];
+  for (const r of verified) {
+    const unresolved = (!r.record && r.method === 'none') || r.confidence === 'low';
+    if (!unresolved) continue;
+    const p = byCell.get(`${r.rowNumber}:${r.columnIndex}`);
+    if (!p) continue;
+    const plausible = p.candidates.filter(
+      (c) =>
+        checkAttributes(p.row.name, c.name).ok &&
+        checkPriceRatio(p.row.referencePrice, c.price ?? 0).ok &&
+        similarity(p.row.name, c.name) >= SECOND_PASS_SIMILARITY,
+    );
+    if (plausible.length) retry.push({ ...p, candidates: plausible });
+  }
+  if (retry.length === 0) return verified;
+  opts.log?.('info', `Повторный, более внимательный анализ ${retry.length} незаполненных позиций…`);
+  const retryGroups = new Map<number, PendingMatch[]>();
+  for (const p of retry) retryGroups.set(p.columnIndex, [...(retryGroups.get(p.columnIndex) ?? []), p]);
+  const retryBatches = [...retryGroups.values()].flatMap((g) => chunk(g, 8));
+  const second = await mapSettled(retryBatches, 64, (b) => resolveBatch(b, 0, true), opts.signal);
+  const improved = new Map<string, MatchResult>();
+  second.forEach((s) => {
+    if (!s.ok) {
+      if (s.error instanceof FatalError) throw s.error;
+      opts.log?.('warn', `Повторный анализ части позиций не удался: ${errorMessage(s.error)}`);
+      return;
+    }
+    for (const r of s.value)
+      if (r.record && (r.confidence === 'high' || r.confidence === 'medium'))
+        improved.set(`${r.rowNumber}:${r.columnIndex}`, {
+          ...r,
+          review: r.confidence === 'medium' ? 'Найдено при повторном анализе' : undefined,
+        });
+  });
+  opts.log?.('info', `Повторный анализ нашёл соответствие ещё для ${improved.size} позиций`);
+  return verified.map((r) => improved.get(`${r.rowNumber}:${r.columnIndex}`) ?? r);
 }
 
 /**
@@ -397,7 +464,13 @@ export async function verifyUncertain(
   opts: MatchOptions,
 ): Promise<MatchResult[]> {
   const client = opts.client;
-  const toCheck = results.filter((r) => r.record && r.confidence === 'medium');
+  // Medium matches, plus "high" LLM matches whose names barely overlap.
+  const toCheck = results.filter((r) => {
+    if (!r.record) return false;
+    if (r.confidence === 'medium') return true;
+    const row = rows.get(`${r.rowNumber}:${r.columnIndex}`);
+    return r.confidence === 'high' && r.method.startsWith('llm') && !!row && similarity(row.name, r.record.name) < 0.5;
+  });
   if (!client || toCheck.length === 0) return results;
   opts.log?.('info', `Перепроверка ${toCheck.length} совпадений со средней уверенностью…`);
   opts.onProgress?.(0, toCheck.length);
@@ -450,6 +523,13 @@ export async function verifyUncertain(
         ? { ...r, review: 'Средняя уверенность, перепроверка не выполнена' }
         : r;
     if (v.verdict === 'same') return { ...r, reason: `${r.reason} Перепроверка: та же услуга.` };
+    if (v.verdict === 'similar' && r.confidence === 'high')
+      return {
+        ...r,
+        confidence: 'medium',
+        review: `Перепроверка сомневается: ${v.reason}`,
+        reason: `${r.reason} Перепроверка: ${v.reason}`,
+      };
     if (v.verdict === 'similar')
       return {
         ...r,

@@ -160,3 +160,67 @@ describe('matching safeguards', () => {
     expect(requests[0].tool_choice).toEqual({ type: 'tool', name: 'submit_verdicts' });
   });
 });
+
+describe('second pass and recall', () => {
+  it('re-examines rows left empty when a plausible candidate exists', async () => {
+    const { client, requests } = mockClient((req) => {
+      const t = userText(req);
+      const second = t.includes('ПОВТОРНЫЙ АНАЛИЗ');
+      const ids = [...t.matchAll(/### (T\d+):/g)].map((m) => m[1]);
+      return {
+        tool: 'submit_matches',
+        input: {
+          matches: ids.map((id) => ({
+            target_id: id,
+            candidate_id: second ? `${id}-1` : null,
+            confidence: 'high',
+            reason: second ? 'та же услуга' : 'не уверен',
+          })),
+        },
+      };
+    });
+    const { resolveWithLlm } = await import('../src/core/matching/match');
+    const target = { ...row('Общий массаж медицинский (3 массажные единицы)', 1520, 'A21.01.001'), rowNumber: 7 };
+    const out = await resolveWithLlm(
+      [
+        {
+          row: target,
+          columnIndex: 4,
+          candidates: [rec('Массаж медицинский (3 единицы 30 минут)', 1500, 'A21.01.001')],
+          via: 'code',
+        },
+      ],
+      { 4: '26 больница' },
+      { client, nameFallback: false, overwrite: false },
+    );
+    expect(out[0]).toMatchObject({ confidence: 'high', record: { price: 1500 } });
+    expect(out[0].reason).toMatch(/Повторный анализ/);
+    expect(requests.filter((r) => userText(r).includes('ПОВТОРНЫЙ АНАЛИЗ'))).toHaveLength(1);
+  });
+
+  it('asks again for codes the model skipped', async () => {
+    const { extractRecords } = await import('../src/core/sources/extract');
+    const text =
+      'B01.003.001 | Осмотр анестезиологом первичный | 3000,00\nB01.003.002 | Осмотр анестезиологом повторный | 2000,00';
+    const { client, requests } = mockClient((req) => {
+      const t = userText(req);
+      if (t.includes('были пропущены строки'))
+        return {
+          tool: 'record_rows',
+          input: { rows: [{ code: 'B01.003.002', name: 'Осмотр анестезиологом повторный', price: 2000 }] },
+        };
+      return {
+        tool: 'record_rows',
+        input: { rows: [{ code: 'B01.003.001', name: 'Осмотр анестезиологом первичный', price: 3000 }] },
+      };
+    });
+    const report = await extractRecords(
+      { kind: 'pdf', grids: [], imageChunks: [], preview: '', textChunks: [{ label: 'стр. 1', text }] },
+      's',
+      { client },
+    );
+    expect(report.records.map((r) => r.price)).toEqual([3000, 2000]);
+    expect(userText(requests[1])).toContain('B01.003.002');
+    expect(report.warnings.join()).toMatch(/дочитано 1/);
+  });
+});

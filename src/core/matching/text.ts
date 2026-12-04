@@ -113,3 +113,16 @@ export function sharesStem(label: string, text: string): number {
   }
   return score / stems.length;
 }
+
+/**
+ * Service name without notes that do not change the service:
+ * payer ("для юр лиц"), VAT, asterisks, punctuation and case.
+ */
+export function canonicalServiceName(s: string): string {
+  return normalizeText(
+    s
+      .replace(/\((?:[^()]*\b(?:юр\.?\s*лиц|юридическ|ндс)[^()]*)\)/gi, ' ')
+      .replace(/(?:в\s+(?:том\s+числе|т\.\s?ч\.)\s+)?ндс\s*\d+\s*%/gi, ' ')
+      .replace(/\*/g, ' '),
+  );
+}
