@@ -16,7 +16,7 @@ export interface LlmSettings {
   apiKey: string;
   /** Optional proxy / gateway URL (must be Anthropic-compatible). */
   baseURL?: string;
-  models: { extract: string; match: string; plan: string };
+  models: { extract: string; match: string; plan: string; verify?: string };
   maxConcurrency: number;
   /** Version of the web fetch server tool; see docs for newer versions. */
   webFetchTool?: string;
@@ -30,6 +30,7 @@ export const DEFAULT_MODELS = {
   extract: 'claude-haiku-5-5',
   match: 'claude-haiku-5-5',
   plan: 'claude-haiku-5-5',
+  verify: 'claude-haiku-5-5',
 } as const;
 
 export interface UsageStats {
