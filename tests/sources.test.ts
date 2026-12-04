@@ -212,3 +212,27 @@ describe('LLM extraction', () => {
     expect(report.warnings.join()).toMatch(/Не удалось обработать фрагмент/);
   });
 });
+
+describe('robust workbook loading', () => {
+  it('reads files whose cell notes were re-saved in a layout ExcelJS cannot parse', async () => {
+    const JSZip = (await import('jszip')).default;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Отчёт');
+    ws.addRow(['Код', 'Наименование услуги', 'Цена']);
+    ws.addRow(['A03.20.001', 'Кольпоскопия', 2000]);
+    ws.getCell('C2').note = 'источник';
+    const zip = await JSZip.loadAsync((await wb.xlsx.writeBuffer()) as ArrayBuffer);
+    // Mimic other tools: absolute part names and non-standard relationship ids.
+    for (const path of Object.keys(zip.files).filter((p) => p.endsWith('.rels'))) {
+      const xml = await zip.file(path)!.async('string');
+      zip.file(path, xml.replace(/Target="\.\.\/(comments\d*\.xml)"/g, 'Target="/xl/comments/$1"'));
+    }
+    const commentFile = Object.keys(zip.files).find((p) => /comments\d*\.xml$/.test(p))!;
+    zip.file(`xl/comments/${commentFile.split('/').pop()}`, await zip.file(commentFile)!.async('string'));
+    zip.remove(commentFile);
+    const mangled = await zip.generateAsync({ type: 'uint8array' });
+
+    const parsed = await parseBytes(mangled, { name: 'r.xlsx' });
+    expect(parsed.grids[0].rows[1]).toEqual(['A03.20.001', 'Кольпоскопия', 2000]);
+  });
+});

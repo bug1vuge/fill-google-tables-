@@ -54,15 +54,49 @@ export function excelCellValue(v: ExcelJS.CellValue): CellValue {
 }
 
 export async function loadWorkbook(bytes: Uint8Array): Promise<ExcelJS.Workbook> {
-  const wb = new ExcelJS.Workbook();
+  const toBuffer = (b: Uint8Array) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
   try {
-    await wb.xlsx.load(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
-  } catch (e) {
-    throw new SourceLoadError(`Не удалось прочитать Excel-файл: ${(e as Error).message}`, 'xlsx_parse', {
-      cause: e,
-    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(toBuffer(bytes));
+    return wb;
+  } catch (first) {
+    // Files re-saved by other programs (LibreOffice, Python tools, some Excel
+    // versions) can store cell notes in a layout ExcelJS cannot read. Notes are
+    // not needed to read data, so retry without them.
+    try {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(toBuffer(await stripComments(bytes)));
+      return wb;
+    } catch {
+      throw new SourceLoadError(`Не удалось прочитать Excel-файл: ${(first as Error).message}`, 'xlsx_parse', {
+        cause: first,
+      });
+    }
   }
-  return wb;
+}
+
+/** Removes cell notes (comments + VML drawings) from an .xlsx package. */
+export async function stripComments(bytes: Uint8Array): Promise<Uint8Array> {
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(bytes);
+  const isNotePart = (path: string) => /comments\d*\.xml$|\.vml$/i.test(path);
+  for (const path of Object.keys(zip.files)) {
+    if (isNotePart(path)) {
+      zip.remove(path);
+      continue;
+    }
+    if (/\.rels$/.test(path)) {
+      const xml = await zip.file(path)!.async('string');
+      zip.file(path, xml.replace(/<Relationship\b[^>]*Type="[^"]*\/(comments|vmlDrawing)"[^>]*\/>/g, ''));
+    } else if (/^xl\/worksheets\/[^/]+\.xml$/.test(path)) {
+      const xml = await zip.file(path)!.async('string');
+      zip.file(path, xml.replace(/<legacyDrawing\b[^>]*\/>/g, ''));
+    } else if (path === '[Content_Types].xml') {
+      const xml = await zip.file(path)!.async('string');
+      zip.file(path, xml.replace(/<Override\b[^>]*PartName="[^"]*(comments\d*\.xml|\.vml)"[^>]*\/>/gi, ''));
+    }
+  }
+  return zip.generateAsync({ type: 'uint8array' });
 }
 
 export function worksheetToGrid(ws: ExcelJS.Worksheet): Grid {
