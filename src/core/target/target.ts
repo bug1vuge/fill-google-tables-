@@ -4,6 +4,7 @@ import { parsePrice, priceLikeness } from '../matching/price';
 import { loadWorkbook, worksheetToGrid } from '../sources/parsers';
 import type { CellValue, Confidence, Grid, MatchResult, TargetColumn, TargetPlan, TargetRow } from '../types';
 import { SourceLoadError } from '../util/errors';
+import { CORRECTION_HEADER, VERDICT_HEADER } from '../knowledge';
 
 /** The table being filled: either an uploaded workbook or a Google Sheet. */
 export interface TargetData {
@@ -111,6 +112,7 @@ const CONF_RANK: Record<Confidence, number> = { high: 3, medium: 2, low: 1 };
 export const CONF_LABEL: Record<Confidence, string> = { high: 'высокая', medium: 'средняя', low: 'низкая' };
 const METHOD_LABEL: Record<MatchResult['method'], string> = {
   'auto-code': 'точный код',
+  memory: 'подтверждено ранее',
   'llm-code': 'ИИ по коду',
   'llm-name': 'ИИ по названию',
   none: 'не найдено',
@@ -160,6 +162,8 @@ export const REPORT_HEADER = [
   'Где найдено',
   'Обоснование',
   'Что проверить',
+  VERDICT_HEADER,
+  CORRECTION_HEADER,
 ];
 
 export function reportRows(
@@ -191,6 +195,8 @@ export function reportRows(
         r.record ? `${opts.sourceNames[r.record.sourceId] ?? ''} ${r.record.location ?? ''}`.trim() : '',
         r.reason,
         r.review ?? '',
+        '',
+        '',
       ];
     });
 }
@@ -238,7 +244,9 @@ export async function writeXlsx(
   for (const line of reportRows(results, rows, plan, opts)) report.addRow(line);
   report.views = [{ state: 'frozen', ySplit: 1 }];
   report.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: REPORT_HEADER.length } };
-  [8, 16, 50, 16, 14, 10, 12, 14, 18, 50, 30, 24, 50, 50].forEach((w, i) => (report.getColumn(i + 1).width = w));
+  [8, 16, 50, 16, 14, 10, 12, 14, 18, 50, 30, 24, 50, 50, 16, 26].forEach(
+    (w, i) => (report.getColumn(i + 1).width = w),
+  );
 
   // Work list for a person: suggestions that were not trusted automatically.
   const review = reviewRows(results, rows, plan, opts);
@@ -248,7 +256,9 @@ export async function writeXlsx(
     for (const line of review) sheet.addRow(line);
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
     sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: REPORT_HEADER.length } };
-    [8, 16, 50, 16, 14, 10, 12, 14, 18, 50, 30, 24, 50, 50].forEach((w, i) => (sheet.getColumn(i + 1).width = w));
+    [8, 16, 50, 16, 14, 10, 12, 14, 18, 50, 30, 24, 50, 50, 16, 26].forEach(
+      (w, i) => (sheet.getColumn(i + 1).width = w),
+    );
   }
 
   const out = await wb.xlsx.writeBuffer();

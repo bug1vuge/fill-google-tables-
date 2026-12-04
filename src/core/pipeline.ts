@@ -1,4 +1,5 @@
 import type { ClaudeClient } from './llm/client';
+import type { KnowledgeBase } from './knowledge';
 import { planMatches, resolveWithLlm } from './matching/match';
 import { extractRecords, type ExtractionReport } from './sources/extract';
 import { loadSource, type LoadContext } from './sources/load';
@@ -35,6 +36,7 @@ export interface RunOptions {
   taskDescription: string;
   nameFallback: boolean;
   overwrite: boolean;
+  knowledge?: KnowledgeBase;
 }
 
 export interface RunResult {
@@ -115,7 +117,7 @@ export async function runFill(params: {
   const { decided, pending } = planMatches(rows, plan, records, options);
   log(
     'info',
-    `Автоматически по точному коду: ${decided.filter((d) => d.record).length}; требуют решения ИИ: ${pending.length}; без кандидатов: ${decided.filter((d) => !d.record).length}`,
+    `Из базы знаний: ${decided.filter((d) => d.method === 'memory').length}; автоматически по точному коду: ${decided.filter((d) => d.method === 'auto-code').length}; требуют решения ИИ: ${pending.length}; без кандидатов: ${decided.filter((d) => d.method === 'none').length}`,
   );
   const labels = Object.fromEntries(plan.fillColumns.map((c) => [c.index, c.header]));
   const llmResults = await resolveWithLlm(pending, labels, {
@@ -123,6 +125,7 @@ export async function runFill(params: {
     taskDescription: options.taskDescription,
     nameFallback: options.nameFallback,
     overwrite: options.overwrite,
+    knowledge: options.knowledge,
     signal,
     onProgress: (done, total) => emit({ type: 'progress', stage: 'match', done, total }),
     log,

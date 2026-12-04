@@ -7,6 +7,7 @@ import {
   verificationSchema,
 } from '../llm/prompts';
 import { checkAttributes, checkPriceRatio, visitType } from './attributes';
+import type { KnowledgeBase } from '../knowledge';
 import type { Confidence, MatchResult, SourceRecord, TargetPlan, TargetRow } from '../types';
 import { chunk, mapSettled } from '../util/async';
 import { FatalError, errorMessage } from '../util/errors';
@@ -18,6 +19,8 @@ export interface MatchOptions {
   /** Use name similarity when a row has no code or no code candidates. */
   nameFallback: boolean;
   overwrite: boolean;
+  /** Decisions confirmed by a person in earlier runs. */
+  knowledge?: KnowledgeBase;
   batchSize?: number;
   maxCandidates?: number;
   signal?: AbortSignal;
@@ -53,7 +56,7 @@ export function planMatches(
   rows: TargetRow[],
   plan: TargetPlan,
   recordsBySource: Record<string, SourceRecord[]>,
-  opts: Pick<MatchOptions, 'nameFallback' | 'overwrite' | 'maxCandidates'>,
+  opts: Pick<MatchOptions, 'nameFallback' | 'overwrite' | 'maxCandidates' | 'knowledge'>,
 ): MatchPlan {
   const maxCandidates = opts.maxCandidates ?? 10;
   const decided: MatchResult[] = [];
@@ -81,6 +84,20 @@ export function planMatches(
       if (!opts.overwrite && !isEmpty(row.existing[column.index])) continue;
       const base = { rowNumber: row.rowNumber, columnIndex: column.index };
 
+      // 1. A decision a person already confirmed wins over everything else.
+      const known = opts.knowledge?.resolve(column.header, row, pool);
+      if (known !== undefined) {
+        decided.push({
+          ...base,
+          record: known,
+          confidence: known ? 'high' : null,
+          method: 'memory',
+          reason: known ? 'Подтверждено сотрудником ранее' : 'Сотрудник подтвердил: у больницы нет этой услуги',
+          candidatesConsidered: 0,
+        });
+        continue;
+      }
+
       const byCode = new Map<string, SourceRecord>();
       for (const c of row.codes) for (const rec of byBase.get(c.base) ?? []) byCode.set(rec.id, rec);
       let candidates = [...byCode.values()];
@@ -107,6 +124,23 @@ export function planMatches(
             confidence: null,
             method: 'none',
             reason: 'Похожих услуг в источнике не найдено',
+            candidatesConsidered: 0,
+          });
+          continue;
+        }
+      }
+
+      // Candidates a person marked as wrong for this row are never offered again.
+      if (opts.knowledge) {
+        const kb = opts.knowledge;
+        candidates = candidates.filter((c) => !kb.isRejected(column.header, row, c));
+        if (candidates.length === 0) {
+          decided.push({
+            ...base,
+            record: null,
+            confidence: null,
+            method: 'none',
+            reason: 'Все варианты ранее отклонены сотрудником',
             candidatesConsidered: 0,
           });
           continue;
@@ -251,9 +285,11 @@ export async function resolveWithLlm(
     }
     const column = columnLabels[batch[0].columnIndex] ?? 'источник';
     const task = opts.taskDescription?.trim();
+    const examples = opts.knowledge?.examplesFor(batch.map((p) => p.row.name)) ?? [];
     const content = [
       `Организация-источник (столбец): ${column}`,
       ...(task ? [`Задача пользователя: ${task}`] : []),
+      ...(examples.length ? ['', 'Проверенные решения сотрудника по похожим позициям:', ...examples] : []),
       '',
       'Целевые позиции и кандидаты:',
       '',
@@ -382,7 +418,7 @@ export async function verifyUncertain(
         };
       });
       const out = await client.callTool({
-        model: client.settings.models.match,
+        model: client.settings.models.verify || client.settings.models.match,
         system: VERIFICATION_SYSTEM,
         content: `Проверь пары:\n\n${pairs.map((p) => p.text).join('\n\n')}`,
         toolName: 'submit_verdicts',

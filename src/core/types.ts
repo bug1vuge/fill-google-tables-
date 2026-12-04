@@ -96,7 +96,7 @@ export interface MatchResult {
   columnIndex: number;
   record: SourceRecord | null;
   confidence: Confidence | null;
-  method: 'auto-code' | 'llm-code' | 'llm-name' | 'none' | 'needs-ai' | 'error';
+  method: 'auto-code' | 'memory' | 'llm-code' | 'llm-name' | 'none' | 'needs-ai' | 'error';
   reason: string;
   candidatesConsidered: number;
   /** Why a person should look at this cell (set by automatic checks). */

@@ -4,7 +4,7 @@ export interface AppSettings {
   apiKey: string;
   rememberKey: boolean;
   baseURL: string;
-  models: { extract: string; match: string; plan: string };
+  models: { extract: string; match: string; plan: string; verify: string };
   concurrency: number;
   googleClientId: string;
 }

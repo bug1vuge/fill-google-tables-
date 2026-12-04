@@ -23,6 +23,7 @@ import type { Confidence, SourceInput } from '../src/core/types';
 import { SafeStore, type KeyValueStore } from '../src/core/util/cache';
 import { sha256 } from '../src/core/util/hash';
 import { errorMessage } from '../src/core/util/errors';
+import { KnowledgeBase, learnFromReviewedWorkbook } from '../src/core/knowledge';
 
 class FileStore implements KeyValueStore {
   constructor(private dir: string) {}
@@ -54,6 +55,8 @@ const { values } = parseArgs({
     'model-extract': { type: 'string', default: DEFAULT_MODELS.extract },
     'model-match': { type: 'string', default: DEFAULT_MODELS.match },
     'cache-dir': { type: 'string', default: '.cache' },
+    knowledge: { type: 'string' },
+    learn: { type: 'string', multiple: true, default: [] },
     help: { type: 'boolean', default: false },
   },
 });
@@ -65,7 +68,30 @@ function usage(): never {
   process.exit(1);
 }
 
+async function loadKb(): Promise<KnowledgeBase> {
+  if (!values.knowledge || !existsSync(values.knowledge)) return new KnowledgeBase();
+  return KnowledgeBase.fromFile(JSON.parse(await readFile(values.knowledge, 'utf8')));
+}
+
+/** `--learn reviewed.xlsx --knowledge kb.json`: add a person's marks to the knowledge base. */
+async function learn() {
+  if (!values.knowledge) throw new Error('Укажите --knowledge <файл.json>, куда сохранить базу знаний');
+  const kb = await loadKb();
+  for (const file of values.learn as string[]) {
+    const res = await learnFromReviewedWorkbook(new Uint8Array(await readFile(file)));
+    const ch = kb.addAll(res.entries);
+    console.log(
+      `${basename(file)}: проверено ${res.reviewed}, верно ${res.correct} (${res.reviewed ? Math.round((res.correct / res.reviewed) * 100) : 0}%), добавлено ${ch.added}, обновлено ${ch.updated}`,
+    );
+    for (const [k, v] of Object.entries(res.byConfidence))
+      console.log(`   ${k}: верно ${v.correct} из ${v.correct + v.wrong}`);
+  }
+  await writeFile(values.knowledge, JSON.stringify(kb.toFile(), null, 1));
+  console.log(`База знаний: ${kb.size} решений → ${values.knowledge}`);
+}
+
 async function main() {
+  if ((values.learn as string[]).length) return learn();
   if (values.help || !values.target) usage();
   const apiKey = process.env.ANTHROPIC_API_KEY ?? '';
   const cache = new SafeStore(new FileStore(values['cache-dir']!));
@@ -137,7 +163,12 @@ async function main() {
     plan,
     sources: prepared,
     client,
-    options: { taskDescription: values.task!, nameFallback: !values['no-name-fallback'], overwrite: values.overwrite! },
+    options: {
+      taskDescription: values.task!,
+      nameFallback: !values['no-name-fallback'],
+      overwrite: values.overwrite!,
+      knowledge: await loadKb(),
+    },
     onEvent: (e) => {
       if (e.type === 'log') console.log(`  ${e.level === 'info' ? '·' : e.level === 'warn' ? '⚠' : '✗'} ${e.message}`);
       if (e.type === 'stage') console.log(`▶ ${e.message}`);

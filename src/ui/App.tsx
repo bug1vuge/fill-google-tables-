@@ -23,6 +23,9 @@ import { ResultsView } from './components/ResultsView';
 import { SettingsPanel } from './components/SettingsPanel';
 import { IdbStore, downloadBlob, renderPdfPage, toCsv } from './lib/browser';
 import { GoogleAuth } from './lib/googleAuth';
+import { KnowledgePanel } from './components/KnowledgePanel';
+import { clearKnowledge, loadKnowledge, saveKnowledge } from './lib/knowledgeStore';
+import { KnowledgeBase } from '../core/knowledge';
 import { loadSettings, saveSettings, type AppSettings } from './lib/settings';
 
 const DEFAULT_TASK =
@@ -79,6 +82,14 @@ export function App() {
     highlight: true,
   });
   const abortRef = useRef<AbortController | null>(null);
+  const [knowledge, setKnowledge] = useState<{ kb: KnowledgeBase; builtIn: number }>({
+    kb: new KnowledgeBase(),
+    builtIn: 0,
+  });
+
+  useEffect(() => {
+    loadKnowledge().then(setKnowledge, (e) => console.warn('knowledge', e));
+  }, []);
 
   useEffect(() => saveSettings(settings), [settings]);
   useEffect(() => {
@@ -345,7 +356,13 @@ export function App() {
     setRun({
       status: 'running',
       progress: {},
-      logs: [{ level: 'info', message: `Строк в таблице: ${rows.length}`, at: at() }],
+      logs: [
+        {
+          level: 'info',
+          message: `Строк в таблице: ${rows.length}; решений в базе знаний: ${knowledge.kb.size}`,
+          at: at(),
+        },
+      ],
       rows,
       plan: finalPlan,
     });
@@ -362,7 +379,7 @@ export function App() {
         plan: finalPlan,
         sources: mappedSources.map((s) => s.prepared!),
         client,
-        options: { taskDescription: task, nameFallback: true, overwrite: out.overwrite },
+        options: { taskDescription: task, nameFallback: true, overwrite: out.overwrite, knowledge: knowledge.kb },
         signal: ctrl.signal,
         onEvent: (e) => {
           if (e.type === 'log') addLog(e.level, e.message);
@@ -827,6 +844,19 @@ export function App() {
           />
         </Card>
       )}
+
+      <KnowledgePanel
+        kb={knowledge.kb}
+        builtIn={knowledge.builtIn}
+        onChange={async (kb) => {
+          await saveKnowledge(kb);
+          setKnowledge((k) => ({ ...k, kb }));
+        }}
+        onClear={async () => {
+          await clearKnowledge();
+          setKnowledge(await loadKnowledge());
+        }}
+      />
 
       <footer className="muted small footer">
         Файлы обрабатываются в вашем браузере и передаются только в API Anthropic (и Google — при работе с Google
