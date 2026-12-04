@@ -224,3 +224,45 @@ describe('second pass and recall', () => {
     expect(report.warnings.join()).toMatch(/дочитано 1/);
   });
 });
+
+describe('name-only matches', () => {
+  it('never trusts a match across different nomenclature codes as high', async () => {
+    const { client } = mockClient((req) => {
+      const ids = [...userText(req).matchAll(/### (T\d+):/g)].map((m) => m[1]);
+      if (req.tools?.[0]?.name === 'submit_verdicts')
+        return {
+          tool: 'submit_verdicts',
+          input: { verdicts: [{ pair_id: 'P1', verdict: 'different', reason: 'разные процедуры' }] },
+        };
+      return {
+        tool: 'submit_matches',
+        input: {
+          matches: ids.map((id) => ({ target_id: id, candidate_id: `${id}-1`, confidence: 'high', reason: 'похоже' })),
+        },
+      };
+    });
+    const { resolveWithLlm } = await import('../src/core/matching/match');
+    const out = await resolveWithLlm(
+      [
+        {
+          row: {
+            ...row('Гальванизация при заболеваниях периферической нервной системы', 450, 'A17.24.002'),
+            rowNumber: 9,
+          },
+          columnIndex: 4,
+          candidates: [
+            rec(
+              'Электрофорез лекарственных препаратов при заболеваниях периферической нервной системы',
+              700,
+              'A17.24.005',
+            ),
+          ],
+          via: 'name',
+        },
+      ],
+      { 4: '26 больница' },
+      { client, nameFallback: true, overwrite: false },
+    );
+    expect(out[0].record).toBeNull(); // downgraded to medium → verified → rejected
+  });
+});

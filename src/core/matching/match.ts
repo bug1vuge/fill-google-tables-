@@ -13,6 +13,7 @@ import type { Confidence, MatchResult, SourceRecord, TargetPlan, TargetRow } fro
 import { chunk, mapSettled } from '../util/async';
 import { FatalError, errorMessage } from '../util/errors';
 import { NameIndex, canonicalServiceName, similarity } from './text';
+import { codesShareBase } from './codes';
 
 export interface MatchOptions {
   client?: ClaudeClient;
@@ -82,6 +83,12 @@ export function planMatches(
         byBase.set(base, list);
       }
     const nameIndex = opts.nameFallback ? new NameIndex(pool, (r) => r.name) : null;
+    // Same service name under a different code (hospital-specific coding).
+    const byCanonicalName = new Map<string, SourceRecord[]>();
+    for (const rec of pool) {
+      const k = canonicalServiceName(rec.name);
+      byCanonicalName.set(k, [...(byCanonicalName.get(k) ?? []), rec]);
+    }
 
     for (const row of rows) {
       if (!opts.overwrite && !isEmpty(row.existing[column.index])) continue;
@@ -103,6 +110,7 @@ export function planMatches(
 
       const byCode = new Map<string, SourceRecord>();
       for (const c of row.codes) for (const rec of byBase.get(c.base) ?? []) byCode.set(rec.id, rec);
+      for (const rec of byCanonicalName.get(canonicalServiceName(row.name)) ?? []) byCode.set(rec.id, rec);
       let candidates = [...byCode.values()];
       let via: PendingMatch['via'] = 'code';
 
@@ -344,13 +352,25 @@ export async function resolveWithLlm(
       const rec = m.candidate_id ? entry.cands.get(m.candidate_id) : undefined;
       if (m.candidate_id && !rec) continue; // invalid id → treat as unanswered
       answered.add(m.target_id);
+      // Different nomenclature codes on both sides mean formally different services:
+      // a match found by name alone is never trusted as "high" and is always re-checked.
+      let confidence: Confidence | null = rec ? (m.confidence as Confidence) : null;
+      if (
+        rec &&
+        confidence === 'high' &&
+        entry.p.row.codes.length > 0 &&
+        rec.codes.length > 0 &&
+        !codesShareBase(entry.p.row.codes, rec.codes) &&
+        canonicalServiceName(rec.name) !== canonicalServiceName(entry.p.row.name)
+      )
+        confidence = 'medium';
       results.push(
         applyChecks(
           {
             rowNumber: entry.p.row.rowNumber,
             columnIndex: entry.p.columnIndex,
             record: rec ?? null,
-            confidence: rec ? (m.confidence as Confidence) : null,
+            confidence,
             method: rec ? (entry.p.via === 'code' ? 'llm-code' : 'llm-name') : 'none',
             reason: second ? `Повторный анализ: ${m.reason}` : m.reason,
             candidatesConsidered: entry.p.candidates.length,
@@ -412,6 +432,14 @@ export async function resolveWithLlm(
   const rows = new Map(pending.map((p) => [`${p.row.rowNumber}:${p.columnIndex}`, p.row]));
   const verified = await verifyUncertain(results, rows, columnLabels, opts);
 
+  // Pairs the verifier rejected must not come back through the second pass.
+  const rejectedPairs = new Set<string>();
+  results.forEach((r, i) => {
+    const v = verified[i];
+    const downgraded = !v.record || (v.confidence === 'low' && r.confidence !== 'low');
+    if (r.record && downgraded) rejectedPairs.add(`${r.rowNumber}:${r.columnIndex}:${r.record.id}`);
+  });
+
   /* ---- Second pass: rows left empty although a plausible equivalent exists ---- */
   const byCell = new Map(pending.map((p) => [`${p.row.rowNumber}:${p.columnIndex}`, p]));
   const retry: PendingMatch[] = [];
@@ -422,6 +450,7 @@ export async function resolveWithLlm(
     if (!p) continue;
     const plausible = p.candidates.filter(
       (c) =>
+        !rejectedPairs.has(`${r.rowNumber}:${r.columnIndex}:${c.id}`) &&
         checkAttributes(p.row.name, c.name).ok &&
         checkPriceRatio(p.row.referencePrice, c.price ?? 0).ok &&
         similarity(p.row.name, c.name) >= SECOND_PASS_SIMILARITY,
