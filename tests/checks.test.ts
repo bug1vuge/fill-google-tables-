@@ -124,7 +124,13 @@ describe('matching safeguards', () => {
       const t = userText(req);
       const verdicts = [...t.matchAll(/\[(P\d+)\] НАША: ([^\n(]+)/g)].map((m) => ({
         pair_id: m[1],
-        verdict: m[2].includes('РХПГ') ? 'similar' : m[2].includes('Криомассаж') ? 'different' : 'same',
+        verdict:
+          m[2].includes('РХПГ') || m[2].includes('Аппендэктомия')
+            ? 'similar'
+            : m[2].includes('Криомассаж')
+              ? 'different'
+              : 'same',
+        difference: m[2].includes('РХПГ') ? 'composition' : m[2].includes('Криомассаж') ? 'other' : 'none',
         reason: 'тест',
       }));
       return { tool: 'submit_verdicts', input: { verdicts } };
@@ -145,6 +151,11 @@ describe('matching safeguards', () => {
       mk(2, 'РХПГ с папиллосфинктеротомией', 'РХПГ'),
       mk(3, 'Криомассаж кожи', 'Криосауна'),
       mk(4, 'Прием уролога повторный', 'Амбулаторный прием уролога, повторный'),
+      mk(
+        5,
+        'Аппендэктомия (лапароскопическая) 2 категории сложности',
+        'Аппендэктомия с использованием видеоэндоскопических технологий',
+      ),
     ];
     const out = await verifyUncertain(
       pairs.map((p) => p[0]),
@@ -156,6 +167,7 @@ describe('matching safeguards', () => {
       [2, 'low'],
       [3, null],
       [4, 'medium'],
+      [5, 'medium'], // "similar" without a named difference is not a reason to drop the match
     ]);
     expect(requests[0].tool_choice).toEqual({ type: 'tool', name: 'submit_verdicts' });
   });
@@ -232,7 +244,9 @@ describe('name-only matches', () => {
       if (req.tools?.[0]?.name === 'submit_verdicts')
         return {
           tool: 'submit_verdicts',
-          input: { verdicts: [{ pair_id: 'P1', verdict: 'different', reason: 'разные процедуры' }] },
+          input: {
+            verdicts: [{ pair_id: 'P1', verdict: 'different', difference: 'method', reason: 'разные процедуры' }],
+          },
         };
       return {
         tool: 'submit_matches',
@@ -264,5 +278,51 @@ describe('name-only matches', () => {
       { client, nameFallback: true, overwrite: false },
     );
     expect(out[0].record).toBeNull(); // downgraded to medium → verified → rejected
+  });
+});
+
+describe('qualifier check', () => {
+  it.each([
+    ['Уретероскопия (стентирование МВП)', 'Уретероскопия', false],
+    ['Внутривенная урография (экскреторная)', 'Внутривенная КТ урография', false],
+    [
+      'Удаление поверхностных вен нижней конечности (с помощью хирургического лазера)',
+      'Удаление поверхностных вен нижней конечности',
+      false,
+    ],
+    ['Ультразвуковое лечение кожи (2 поля)', 'Ультразвуковое лечение кожи', false],
+    [
+      'Электронейромиография стимуляционная одного нерва (двух нервов)',
+      'Электронейромиография стимуляционная одного нерва',
+      false,
+    ],
+    ['Наложение шины при переломах костей', 'Наложение шины при переломах костей (челюстей)', false],
+    [
+      'Исследование уровня свободного и связанного билирубина в крови',
+      'Исследование уровня прямого билирубина в крови',
+      false,
+    ],
+    [
+      'Аппендэктомия (лапароскопическая) 1 категории сложности',
+      'Аппендэктомия с использованием видеоэндоскопических технологий',
+      true,
+    ],
+    [
+      'Компьютерная томография органов малого таза у женщин с контрастированием',
+      'КТ таза с болюсным внутривенным контрастированием',
+      true,
+    ],
+    ['КТ органов брюшной полости (без контрастирования)', 'Компьютерная томография органов брюшной полости', true],
+    ['Электростимуляция мышц (2 поля)', 'Электростимуляция мышц (2-3 зоны воздействия за 1 процедуру)', true],
+    [
+      'Рентгенография тазобедренного сустава (2 проекции)',
+      'Рентгенография тазобедренного сустава в двух проекциях',
+      true,
+    ],
+    ['Рентгенография кисти (2 проекции)', 'Рентгенография кисти руки', true],
+    ['Стентирование желчных протоков под видеоэндоскопическим контролем', 'Стентирование желчных протоков', true],
+  ])('%s ↔ %s → ok=%s', async (ours, theirs, ok) => {
+    const { checkQualifiers } = await import('../src/core/matching/attributes');
+    expect(checkQualifiers(ours, theirs).ok).toBe(ok);
   });
 });

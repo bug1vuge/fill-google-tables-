@@ -7,7 +7,7 @@ import {
   matchingSchema,
   verificationSchema,
 } from '../llm/prompts';
-import { checkAttributes, checkPriceRatio, visitType } from './attributes';
+import { checkAttributes, checkPriceRatio, checkQualifiers, visitType } from './attributes';
 import type { KnowledgeBase } from '../knowledge';
 import type { Confidence, MatchResult, SourceRecord, TargetPlan, TargetRow } from '../types';
 import { chunk, mapSettled } from '../util/async';
@@ -267,7 +267,8 @@ export function applyChecks(result: MatchResult, row: TargetRow): MatchResult {
   if (!attr.ok && attr.severity === 'reject')
     return { ...result, record: null, confidence: null, method: 'none', reason: attr.reason!, review: undefined };
   const price = checkPriceRatio(row.referencePrice, result.record.price ?? 0);
-  const problem = !attr.ok ? attr : !price.ok ? price : null;
+  const qual = checkQualifiers(row.name, result.record.name);
+  const problem = !attr.ok ? attr : !qual.ok ? qual : !price.ok ? price : null;
   if (problem)
     return { ...result, confidence: 'low', review: problem.reason, reason: `${problem.reason}. ИИ: ${result.reason}` };
   return result;
@@ -430,7 +431,8 @@ export async function resolveWithLlm(
   });
 
   const rows = new Map(pending.map((p) => [`${p.row.rowNumber}:${p.columnIndex}`, p.row]));
-  const verified = await verifyUncertain(results, rows, columnLabels, opts);
+  const alternatives = new Map(pending.map((p) => [`${p.row.rowNumber}:${p.columnIndex}`, p.candidates]));
+  const verified = await verifyUncertain(results, rows, columnLabels, opts, alternatives);
 
   // Pairs the verifier rejected must not come back through the second pass.
   const rejectedPairs = new Set<string>();
@@ -491,6 +493,8 @@ export async function verifyUncertain(
   rows: Map<string, TargetRow>,
   columnLabels: Record<number, string>,
   opts: MatchOptions,
+  /** Other variants of the service at the hospital (shown so the verifier knows if it is split). */
+  alternatives?: Map<string, SourceRecord[]>,
 ): Promise<MatchResult[]> {
   const client = opts.client;
   // Medium matches, plus "high" LLM matches whose names barely overlap.
@@ -516,7 +520,17 @@ export async function verifyUncertain(
         return {
           id: `P${i + 1}`,
           r,
-          text: `[P${i + 1}] НАША: ${row.name} (наша цена: ${fmtPrice(row.referencePrice)})\n      ИХ (${columnLabels[r.columnIndex] ?? ''}): ${r.record!.rawCode ?? ''} ${r.record!.name} (${r.record!.price} руб.${r.record!.priceLabel ? `, ${r.record!.priceLabel}` : ''})`,
+          text: [
+            `[P${i + 1}] НАША: ${row.name} (наша цена: ${fmtPrice(row.referencePrice)})`,
+            `      ИХ (${columnLabels[r.columnIndex] ?? ''}): ${r.record!.rawCode ?? ''} ${r.record!.name} (${r.record!.price} руб.${r.record!.priceLabel ? `, ${r.record!.priceLabel}` : ''})`,
+            `      Другие варианты у больницы: ${
+              (alternatives?.get(`${r.rowNumber}:${r.columnIndex}`) ?? [])
+                .filter((c) => c.id !== r.record!.id)
+                .slice(0, 6)
+                .map((c) => `«${c.name.slice(0, 90)}» ${c.price} руб.`)
+                .join('; ') || 'нет (услуга не разделена на варианты)'
+            }`,
+          ].join('\n'),
         };
       });
       const out = await client.callTool({
@@ -532,7 +546,9 @@ export async function verifyUncertain(
       });
       for (const v of out.verdicts) {
         const pair = pairs.find((p) => p.id === v.pair_id);
-        if (pair) verdicts.set(pair.r, { verdict: v.verdict, reason: v.reason });
+        // "similar" without a named difference is just hesitation, not a reason to drop a match
+        const verdict = v.verdict === 'similar' && v.difference === 'none' ? 'same' : v.verdict;
+        if (pair) verdicts.set(pair.r, { verdict, reason: v.reason });
       }
       done += batch.length;
       opts.onProgress?.(done, toCheck.length);
