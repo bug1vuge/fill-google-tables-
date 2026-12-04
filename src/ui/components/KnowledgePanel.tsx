@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { KnowledgeBase, learnFromReviewedWorkbook, type LearnSummary } from '../../core/knowledge';
+import { goldToKnowledge, importReviewedComparison } from '../../core/evaluation';
 import { errorMessage } from '../../core/util/errors';
 import { downloadBlob } from '../lib/browser';
 import { Alert, Card, DropZone } from './common';
@@ -26,8 +27,23 @@ export function KnowledgePanel(props: {
     setError(null);
     setInfo(null);
     try {
-      const res = await learnFromReviewedWorkbook(new Uint8Array(await file.arrayBuffer()));
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const res = await learnFromReviewedWorkbook(bytes);
       if (res.reviewed === 0) {
+        // A comparison review in another format ("Спорные клетки": hospital, service, two
+        // candidate prices and a verdict) is also accepted.
+        const items = await importReviewedComparison(bytes);
+        if (items.length) {
+          const entries = goldToKnowledge(items);
+          const kb = new KnowledgeBase(props.kb.entries());
+          const changes = kb.addAll(entries);
+          await props.onChange(kb);
+          setSummary(null);
+          setInfo(
+            `Загружена внешняя проверка: ${items.length} ячеек с вердиктами → ${changes.added + changes.updated} решений в базе (подтверждённые варианты и отклонённые).`,
+          );
+          return;
+        }
         setError(
           'В файле не найдено отмеченных строк. Откройте лист «К проверке» или «Отчёт ИИ», поставьте «да» или «нет» в столбце «Верно?» и загрузите файл снова.',
         );
