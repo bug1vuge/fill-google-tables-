@@ -79,6 +79,7 @@ export async function extractRecords(
       chunksFailed = llmWork.length;
     } else {
       let done = 0;
+      let recovered = 0;
       opts.onProgress?.(0, llmWork.length);
       const results = await mapSettled(
         llmWork,
@@ -86,7 +87,7 @@ export async function extractRecords(
         async (work) => {
           const rows =
             work.kind === 'text'
-              ? await extractTextChunk(opts.client!, work.chunk, opts.signal)
+              ? await extractTextChunkComplete(opts.client!, work.chunk, opts.signal, (n) => (recovered += n))
               : await extractImageChunk(opts.client!, work.chunk, opts.signal);
           opts.onProgress?.(++done, llmWork.length);
           return { work, rows };
@@ -121,6 +122,8 @@ export async function extractRecords(
           });
         }
       }
+      if (recovered > 0)
+        warnings.push(`Контроль полноты: дочитано ${recovered} строк(и), пропущенных при первом чтении`);
       if (rejected > 0)
         warnings.push(`${rejected} строк(и), не подтверждённых исходным текстом, отброшены (защита от ошибок ИИ)`);
     }
@@ -138,6 +141,54 @@ export async function extractRecords(
 }
 
 type Row = ExtractionOutput['rows'][number];
+
+/** A line that carries a price: "2 000,00", "1500.00" or a 3+ digit number after a separator. */
+const PRICE_IN_LINE = /\d[\d\s\u00A0]*[.,]\d{2}(?!\d)|\|\s*\d{3,}(?:\s|$)/;
+
+/** Nomenclature codes that appear on price lines of a text fragment. */
+export function codesOnPriceLines(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of text.split('\n')) {
+    if (!PRICE_IN_LINE.test(line)) continue;
+    for (const c of parseCodes(line)) out.add(c.full);
+  }
+  return out;
+}
+
+/**
+ * Recall guard: every code printed on a price line of the fragment must come
+ * back from the model. Missed codes are requested once more explicitly.
+ */
+async function extractTextChunkComplete(
+  client: ClaudeClient,
+  chunk: TextChunk,
+  signal: AbortSignal | undefined,
+  onRecovered: (n: number) => void,
+): Promise<Row[]> {
+  const rows = await extractTextChunk(client, chunk, signal);
+  const got = new Set(rows.flatMap((r) => parseCodes(r.code).map((c) => c.full)));
+  const missing = [...codesOnPriceLines(chunk.text)].filter((c) => !got.has(c));
+  if (missing.length === 0) return rows;
+  try {
+    const out = await client.callTool({
+      model: client.settings.models.extract,
+      system: EXTRACTION_SYSTEM,
+      content: `Фрагмент документа (${chunk.label}). Столбцы в строках разделены символом «|».\n\n<fragment>\n${chunk.text}\n</fragment>\n\nПри первом чтении были пропущены строки с кодами: ${missing.join(', ')}. Верни строки прайс-листа ТОЛЬКО для этих кодов (полное наименование, склеенное из переносов, и цену). Если по коду нет цены — не возвращай его.`,
+      toolName: 'record_rows',
+      toolDescription: 'Сохранить пропущенные строки прайс-листа',
+      schema: extractionSchema,
+      maxTokens: 16000,
+      cacheScope: `extract-recall:${PROMPT_VERSION}`,
+      signal,
+    });
+    const extra = out.rows.filter((r) => parseCodes(r.code).some((c) => missing.includes(c.full)));
+    onRecovered(extra.length);
+    return [...rows, ...extra];
+  } catch (e) {
+    if (e instanceof FatalError || e instanceof CancelledError) throw e;
+    return rows; // the first answer is still valid
+  }
+}
 
 async function extractTextChunk(
   client: ClaudeClient,
