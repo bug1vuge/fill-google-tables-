@@ -30,12 +30,12 @@
     "check": "npm run typecheck && npm run lint && npm run test"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.16.0",
+    "@anthropic-ai/sdk": "^1.17.0",
     "exceljs": "^4.4.0",
     "idb-keyval": "^6.3.0",
     "jszip": "^3.10.2",
-    "mammoth": "^1.13.0",
-    "node-html-parser": "^9.0.10",
+    "mammoth": "^1.13.1",
+    "node-html-parser": "^9.0.15",
     "papaparse": "^5.7.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
